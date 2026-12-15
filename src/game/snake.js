@@ -33,6 +33,12 @@ export const DIRECTION_QUEUE_LIMIT = 2;
 export const GROWTH_PER_FOOD = 1;
 
 /**
+ * Предельная площадь поля в клетках. Защищает от огромных размеров,
+ * при которых перебор клеток для еды съест память.
+ */
+export const MAX_BOARD_CELLS = 10_000;
+
+/**
  * Длительность одного тика симуляции для уровня скорости.
  * Уровень 1 — 400 мс, уровень 9 — 80 мс, линейно.
  * @param {number} speedLevel целое 1..9
@@ -65,6 +71,8 @@ export function getFoodPoints(speedLevel) {
  * @param {number} [options.initialLength=3] начальная длина змейки
  * @param {boolean} [options.wrap=true] true — выход за край появляется
  *   с другой стороны, false — край поля смертелен
+ * @throws {TypeError|RangeError} при некорректных параметрах, в том числе
+ *   если из стартовой позиции нет ни одного безопасного хода
  */
 export function createGame({
   seed,
@@ -78,6 +86,14 @@ export function createGame({
   assertPositiveInt(height, 'height');
   assertPositiveInt(initialLength, 'initialLength');
   assertSpeedLevel(speedLevel);
+  if (typeof wrap !== 'boolean') {
+    throw new TypeError(`wrap must be a boolean, got ${typeof wrap}`);
+  }
+  if (width * height > MAX_BOARD_CELLS) {
+    throw new RangeError(
+      `board is too large: ${width}×${height} > ${MAX_BOARD_CELLS} cells`,
+    );
+  }
   if (initialLength > width) {
     throw new RangeError(
       `initialLength (${initialLength}) must not exceed width (${width})`,
@@ -97,7 +113,7 @@ export function createGame({
   const base = {
     width,
     height,
-    wrap: Boolean(wrap),
+    wrap,
     speedLevel,
     snake,
     direction: 'right',
@@ -111,7 +127,25 @@ export function createGame({
   };
 
   const { food, rngState } = spawnFood(base.snake, width, height, base.rngState);
-  return { ...base, food, rngState };
+  const game = { ...base, food, rngState };
+
+  if (!hasSafeMove(game)) {
+    throw new RangeError(
+      `no safe first move on a ${width}×${height} board ` +
+      `with initialLength ${initialLength} and wrap ${wrap}`,
+    );
+  }
+  return game;
+}
+
+/**
+ * Есть ли у змейки хотя бы один ход, который не заканчивает игру.
+ * Проверяется на реальной симуляции, поэтому учитывает все правила.
+ */
+function hasSafeMove(state) {
+  return Object.keys(DIRECTIONS).some(
+    (direction) => step(queueDirection(state, direction)).status !== STATUS.OVER,
+  );
 }
 
 /**
@@ -125,7 +159,9 @@ export function createGame({
  * @returns {object} новое состояние (или то же, если поворот отброшен)
  */
 export function queueDirection(state, direction) {
-  if (!Object.hasOwn(DIRECTIONS, direction)) {
+  // typeof обязателен: Object.hasOwn приводит ключ к строке, и ['left']
+  // прошёл бы проверку, но не совпал бы со строкой при проверке разворота.
+  if (typeof direction !== 'string' || !Object.hasOwn(DIRECTIONS, direction)) {
     throw new TypeError(`unknown direction: ${direction}`);
   }
   if (state.status !== STATUS.PLAYING) return state;
@@ -162,23 +198,28 @@ export function step(state) {
     };
   }
 
+  // Рост применяется сразу, в тик поедания: хвост остаётся на месте.
+  // Иначе змейка может съесть еду в последней свободной клетке и
+  // остаться без хода с «долгом» роста (см. ревью PR #1).
+  const eats = state.food !== null && sameCell(state.food, nextHead);
+  const pendingGrowth = state.growth + (eats ? GROWTH_PER_FOOD : 0);
+
   // Хвост освобождает клетку в этот же тик, только если змейка не растёт.
   // Поэтому «догнать» собственный хвост можно, а врезаться в растущий — нет.
-  const tailMoves = state.growth === 0;
-  const blocking = tailMoves ? state.snake.slice(0, -1) : state.snake;
-  if (blocking.some((cell) => sameCell(cell, nextHead))) {
+  const tailMoves = pendingGrowth === 0;
+  const body = tailMoves ? state.snake.slice(0, -1) : state.snake;
+  if (body.some((cell) => sameCell(cell, nextHead))) {
     return { ...state, direction, directionQueue, status: STATUS.OVER };
   }
 
-  const snake = [nextHead, ...(tailMoves ? state.snake.slice(0, -1) : state.snake)];
-  let growth = tailMoves ? 0 : state.growth - 1;
+  const snake = [nextHead, ...body];
+  const growth = tailMoves ? 0 : pendingGrowth - 1;
   let { score, foodEaten, food, rngState } = state;
   let status = STATUS.PLAYING;
 
-  if (food && sameCell(food, nextHead)) {
+  if (eats) {
     score += getFoodPoints(state.speedLevel);
     foodEaten += 1;
-    growth += GROWTH_PER_FOOD;
     ({ food, rngState } = spawnFood(snake, state.width, state.height, rngState));
     if (food === null) status = STATUS.WON;
   }
@@ -227,7 +268,7 @@ function mod(n, m) {
 }
 
 function assertPositiveInt(value, name) {
-  if (!Number.isInteger(value) || value <= 0) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
     throw new RangeError(`${name} must be a positive integer, got ${value}`);
   }
 }

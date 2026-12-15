@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { nextFloat, nextInt, normalizeSeed } from '../src/game/rng.js';
+import { nextFloat, nextInt, nextUint32, normalizeSeed } from '../src/game/rng.js';
 
 test('одинаковый seed даёт одинаковую последовательность', () => {
   const run = (seed) => {
@@ -39,11 +39,38 @@ test('nextInt покрывает весь диапазон и не выходи�
   assert.equal(seen.size, 5);
 });
 
+test('nextInt отбрасывает значения из неполного хвоста диапазона', () => {
+  // Для max = 2^31 + 1 допустимы только uint32 < 2^31 + 1, т.е. ~половина.
+  // Значит, примерно в половине случаев ГПСЧ должен сделать больше одного шага.
+  const max = 2 ** 31 + 1;
+  let rejected = 0;
+  for (let seed = 0; seed < 200; seed += 1) {
+    const { value, state } = nextInt(seed, max);
+    assert.ok(Number.isInteger(value) && value >= 0 && value < max);
+    const single = nextUint32(seed);
+    if (state !== single.state) {
+      rejected += 1;
+      assert.ok(single.value >= max, 'отброшено только значение за границей');
+    } else {
+      assert.equal(value, single.value, 'без отбраковки значение берётся как есть');
+    }
+  }
+  assert.ok(rejected > 50 && rejected < 150, `доля отбраковки неправдоподобна: ${rejected}/200`);
+});
+
+test('nextInt работает на границе max = 2^32', () => {
+  const { value, state } = nextInt(9, 2 ** 32);
+  const raw = nextUint32(9);
+  assert.equal(value, raw.value);
+  assert.equal(state, raw.state);
+});
+
 test('некорректные аргументы отклоняются', () => {
   assert.throws(() => normalizeSeed(NaN), TypeError);
   assert.throws(() => normalizeSeed(Infinity), TypeError);
   assert.throws(() => nextInt(0, 0), RangeError);
   assert.throws(() => nextInt(0, 1.5), RangeError);
+  assert.throws(() => nextInt(0, 2 ** 32 + 1), RangeError);
 });
 
 test('normalizeSeed приводит к uint32', () => {

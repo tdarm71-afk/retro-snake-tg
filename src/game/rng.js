@@ -2,6 +2,8 @@
 // состояние — это одно 32-битное число, функции возвращают новое состояние,
 // ничего не мутируют. Так симуляцию можно воспроизвести по seed.
 
+const UINT32_RANGE = 2 ** 32;
+
 /**
  * Приводит произвольное число к валидному состоянию ГПСЧ (uint32).
  * @param {number} seed
@@ -15,29 +17,46 @@ export function normalizeSeed(seed) {
 }
 
 /**
+ * Следующее псевдослучайное 32-битное беззнаковое целое.
+ * @param {number} state uint32
+ * @returns {{ value: number, state: number }}
+ */
+export function nextUint32(state) {
+  const nextState = (state + 0x6d2b79f5) >>> 0;
+  let t = nextState;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return { value: (t ^ (t >>> 14)) >>> 0, state: nextState };
+}
+
+/**
  * Следующее псевдослучайное число в диапазоне [0, 1).
  * @param {number} state uint32
  * @returns {{ value: number, state: number }}
  */
 export function nextFloat(state) {
-  const nextState = (state + 0x6d2b79f5) >>> 0;
-  let t = nextState;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  const value = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  return { value, state: nextState };
+  const { value, state: nextState } = nextUint32(state);
+  return { value: value / UINT32_RANGE, state: nextState };
 }
 
 /**
- * Случайное целое в диапазоне [0, max).
+ * Случайное целое в диапазоне [0, max) без смещения: значения из
+ * неполного «хвоста» диапазона uint32 отбрасываются (rejection sampling).
+ * Вероятность повтора на каждой итерации < 1/2, в среднем < 2 итераций.
  * @param {number} state uint32
- * @param {number} max целое > 0
+ * @param {number} max целое в диапазоне 1..2^32
  * @returns {{ value: number, state: number }}
  */
 export function nextInt(state, max) {
-  if (!Number.isInteger(max) || max <= 0) {
-    throw new RangeError(`max must be a positive integer, got ${max}`);
+  if (!Number.isInteger(max) || max <= 0 || max > UINT32_RANGE) {
+    throw new RangeError(`max must be an integer in 1..2^32, got ${max}`);
   }
-  const { value, state: nextState } = nextFloat(state);
-  return { value: Math.floor(value * max), state: nextState };
+  // Наибольшее кратное max, не превосходящее 2^32.
+  const limit = UINT32_RANGE - (UINT32_RANGE % max);
+  let current = state;
+  for (;;) {
+    const { value, state: nextState } = nextUint32(current);
+    current = nextState;
+    if (value < limit) return { value: value % max, state: current };
+  }
 }
