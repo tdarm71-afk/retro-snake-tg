@@ -1,0 +1,69 @@
+:root {
+  --body-bg: #1b201d;
+  --bezel: #2d3530;
+  --bezel-edge: #3a443e;
+  --bezel-padding: 10px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--body-bg);
+  overflow: hidden;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.device {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  /* Отступы под вырезы и закруглённые углы экрана. */
+  padding:
+    max(12px, env(safe-area-inset-top))
+    max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
+  gap: 12px;
+}
+
+/* Область под экран: занимает всё место над управлением. */
+.screen-slot {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bezel {
+  padding: var(--bezel-padding);
+  border-radius: 14px;
+  background: var(--bezel);
+  box-shadow:
+    inset 0 0 0 1px var(--bezel-edge),
+    0 6px 18px rgba(0, 0, 0, 0.45);
+  line-height: 0;
+}
+
+#lcd {
+  display: block;
+  border-radius: 4px;
+  image-rendering: pixelated;
+}
+
+.controls {
+  flex: 0 0 38%;
+}
