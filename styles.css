@@ -17,6 +17,12 @@ body {
   margin: 0;
 }
 
+/* Корневой скроллер — html: без этого «резинка» и pull-to-refresh
+   на уровне viewport остаются включены, даже если body их запрещает. */
+html {
+  overscroll-behavior: none;
+}
+
 body {
   background: var(--body-bg);
   overflow: hidden;
@@ -58,9 +64,10 @@ body {
   line-height: 0;
 }
 
+/* Без border-radius: скругление срезало бы угловые точки рамки поля
+   (рамка проходит по самому краю кадра). Углы скругляет корпус. */
 #lcd {
   display: block;
-  border-radius: 4px;
   image-rendering: pixelated;
 }
 

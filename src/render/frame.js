@@ -10,9 +10,13 @@
 //   y=8      зазор
 //   y=9..    клетки поля, 4×4 пикселя: спрайт 3×3 + 1 пиксель зазора
 //
+// Ширина кадра — максимум из ширины рамки поля и ширины HUD; если HUD
+// шире, рамка поля центрируется по горизонтали.
+//
 // Зазор между клетками закрашивается «перемычкой», если соседние сегменты
 // змейки идут друг за другом, — так змейка выглядит сплошной лентой.
 
+import { MAX_SPEED_LEVEL } from '../game/snake.js';
 import { createBitmap, drawSprite, fillRect, strokeRect } from './bitmap.js';
 import { drawText, measureText } from './font.js';
 
@@ -24,6 +28,10 @@ export const SPRITE_SIZE = 3;
 export const HUD_HEIGHT = 7;
 /** Минимум цифр в счёте (дополняется нулями слева). */
 export const SCORE_DIGITS = 4;
+/** Отступ HUD от левого и правого края кадра. */
+export const HUD_PADDING = 1;
+/** Минимальный промежуток между счётом и уровнем. */
+export const HUD_MIN_GAP = 4;
 
 /** Голова: спрайт 3×3, «рот» смотрит по направлению движения. */
 export const HEAD_SPRITES = Object.freeze({
@@ -45,13 +53,32 @@ export function getLayout(gameWidth, gameHeight) {
   // Рамка: граница 1 + зазор 1 + клетки (последний зазор клетки — отступ справа) + граница 1.
   const frameWidth = gameWidth * CELL_SIZE + 3;
   const frameHeight = gameHeight * CELL_SIZE + 3;
+
+  const scoreDigits = getScoreDigits(gameWidth, gameHeight);
+  const hudWidth = HUD_PADDING
+    + measureText('0'.repeat(scoreDigits))
+    + HUD_MIN_GAP
+    + measureText(String(MAX_SPEED_LEVEL))
+    + HUD_PADDING;
+
+  const width = Math.max(frameWidth, hudWidth);
+  const frameX = Math.floor((width - frameWidth) / 2);
   return {
-    width: frameWidth,
+    width,
     height: HUD_HEIGHT + frameHeight,
-    frame: { x: 0, y: HUD_HEIGHT, width: frameWidth, height: frameHeight },
-    origin: { x: 2, y: HUD_HEIGHT + 2 },
-    hud: { y: 1 },
+    frame: { x: frameX, y: HUD_HEIGHT, width: frameWidth, height: frameHeight },
+    origin: { x: frameX + 2, y: HUD_HEIGHT + 2 },
+    hud: { y: 1, scoreDigits },
   };
+}
+
+/**
+ * Сколько цифр зарезервировать под счёт, чтобы он никогда не вылез за HUD.
+ * Верхняя оценка счёта: каждая клетка поля съедена на максимальной скорости.
+ */
+export function getScoreDigits(gameWidth, gameHeight) {
+  const maxScore = gameWidth * gameHeight * MAX_SPEED_LEVEL;
+  return Math.max(SCORE_DIGITS, String(maxScore).length);
 }
 
 /**
@@ -87,9 +114,9 @@ export function composeFrame(state) {
 }
 
 function drawHud(bitmap, layout, state) {
-  drawText(bitmap, String(state.score).padStart(SCORE_DIGITS, '0'), 1, layout.hud.y);
+  drawText(bitmap, String(state.score).padStart(layout.hud.scoreDigits, '0'), HUD_PADDING, layout.hud.y);
   const level = String(state.speedLevel);
-  drawText(bitmap, level, layout.width - 1 - measureText(level), layout.hud.y);
+  drawText(bitmap, level, layout.width - HUD_PADDING - measureText(level), layout.hud.y);
 }
 
 function drawSnake(bitmap, layout, snake, direction) {

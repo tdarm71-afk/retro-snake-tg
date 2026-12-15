@@ -89,6 +89,15 @@ export function createGame({
   if (typeof wrap !== 'boolean') {
     throw new TypeError(`wrap must be a boolean, got ${typeof wrap}`);
   }
+  // На оси длиной 2 переход через край приводит в ту же клетку, что и шаг
+  // в обратную сторону, — ход через край неотличим от обычного (в том числе
+  // для отрисовки перемычек между сегментами). Такие поля с wrap запрещены.
+  if (wrap && (width === 2 || height === 2)) {
+    throw new RangeError(
+      `wrap is not supported when a side equals 2 (got ${width}×${height}): ` +
+      'crossing the edge is indistinguishable from a regular move',
+    );
+  }
   if (width * height > MAX_BOARD_CELLS) {
     throw new RangeError(
       `board is too large: ${width}×${height} > ${MAX_BOARD_CELLS} cells`,

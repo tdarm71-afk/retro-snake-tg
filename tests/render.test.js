@@ -6,10 +6,12 @@ import {
 } from '../src/render/bitmap.js';
 import { GLYPHS, GLYPH_WIDTH, GLYPH_HEIGHT, drawText, measureText } from '../src/render/font.js';
 import {
-  CELL_SIZE, SPRITE_SIZE, HEAD_SPRITES, BODY_SPRITE, FOOD_SPRITE,
-  getLayout, cellToPixel, composeFrame,
+  CELL_SIZE, SPRITE_SIZE, HEAD_SPRITES, BODY_SPRITE, FOOD_SPRITE, HUD_PADDING, HUD_MIN_GAP,
+  getLayout, getScoreDigits, cellToPixel, composeFrame,
 } from '../src/render/frame.js';
-import { getDotMetrics, fitScale } from '../src/render/lcd.js';
+import {
+  getDotMetrics, fitScale, pixelSnapOffset, watchDevicePixelRatio, createLcdRenderer, DEFAULT_PALETTE,
+} from '../src/render/lcd.js';
 import { createGame } from '../src/game/snake.js';
 
 const cells = (...pairs) => pairs.map(([x, y]) => ({ x, y }));
@@ -160,18 +162,26 @@ describe('composeFrame', () => {
   });
 
   test('голова: рот смотрит по направлению движения', () => {
+    // Эталоны заданы здесь, а не взяты из HEAD_SPRITES: тест должен падать,
+    // если спрайты перепутаны местами. Участок 4×4 включает перемычку
+    // к шее, поэтому видно, что рот — с противоположной от тела стороны.
     const layout = getLayout(OPTIONS.width, OPTIONS.height);
-    const shapes = {
-      right: cells([5, 5], [4, 5]),
-      left: cells([5, 5], [6, 5]),
-      up: cells([5, 5], [5, 6]),
-      down: cells([5, 5], [5, 4]),
+    const cases = {
+      right: { snake: cells([5, 5], [4, 5]), from: [5, 5], expected: ['###.', '##..', '###.', '....'] },
+      left: { snake: cells([5, 5], [6, 5]), from: [5, 5], expected: ['####', '.###', '####', '....'] },
+      up: { snake: cells([5, 5], [5, 6]), from: [5, 5], expected: ['#.#.', '###.', '###.', '###.'] },
+      down: { snake: cells([5, 5], [5, 4]), from: [5, 5], expected: ['###.', '###.', '#.#.', '....'] },
     };
-    for (const [direction, snake] of Object.entries(shapes)) {
+    for (const [direction, { snake, from, expected }] of Object.entries(cases)) {
       const frame = composeFrame(gameWith({ snake, direction, food: null }, OPTIONS));
-      const p = cellToPixel(layout, snake[0]);
-      assert.deepEqual(region(frame, p.x, p.y, 3, 3), [...HEAD_SPRITES[direction]], direction);
+      const p = cellToPixel(layout, { x: from[0], y: from[1] });
+      assert.deepEqual(region(frame, p.x, p.y, 4, 4), expected, direction);
     }
+  });
+
+  test('спрайты головы различаются для всех направлений', () => {
+    const shapes = new Set(Object.values(HEAD_SPRITES).map((rows) => rows.join('|')));
+    assert.equal(shapes.size, 4);
   });
 
   test('тело и еда рисуются своими спрайтами', () => {
@@ -242,12 +252,50 @@ describe('composeFrame', () => {
     assert.deepEqual(region(frame, 0, 1, frame.width, 5), region(expected, 0, 0, frame.width, 5));
   });
 
-  test('счёт длиннее 4 цифр выводится целиком', () => {
-    const frame = composeFrame(gameWith({ score: 123456 }, OPTIONS));
+  test('на большом поле под счёт резервируется больше цифр', () => {
+    // 100×100 × 9 = 90 000 → 5 цифр.
+    assert.equal(getScoreDigits(100, 100), 5);
+    assert.equal(getScoreDigits(20, 12), 4);
+    const frame = composeFrame(gameWith({ score: 12345 }, { width: 100, height: 100 }));
     const expected = createBitmap(frame.width, 5);
-    drawText(expected, '123456', 1, 0);
-    assert.deepEqual(region(frame, 0, 1, measureText('123456') + 1, 5),
-      region(expected, 0, 0, measureText('123456') + 1, 5));
+    drawText(expected, '12345', 1, 0);
+    const w = measureText('12345') + 1;
+    assert.deepEqual(region(frame, 0, 1, w, 5), region(expected, 0, 0, w, 5));
+  });
+
+  test('узкое поле: кадр расширяется под HUD, счёт и уровень не пересекаются', () => {
+    // Сценарий из ревью: поле 1×3 давало кадр шириной 7 и обрезало счёт.
+    const state = gameWith(
+      { snake: cells([0, 1]), food: { x: 0, y: 0 }, score: 0, speedLevel: 1 },
+      { width: 1, height: 3, initialLength: 1 },
+    );
+    const frame = composeFrame(state);
+    const expected = createBitmap(frame.width, 5);
+    drawText(expected, '0000', 1, 0);
+    drawText(expected, '1', frame.width - 4, 0);
+    assert.deepEqual(region(frame, 0, 1, frame.width, 5), region(expected, 0, 0, frame.width, 5));
+  });
+
+  test('при любой ширине поля HUD помещается, а рамка поля — внутри кадра', () => {
+    for (let width = 1; width <= 30; width += 1) {
+      for (const height of [1, 3, 12]) {
+        const layout = getLayout(width, height);
+        const digits = getScoreDigits(width, height);
+        const scoreEnd = HUD_PADDING + measureText('0'.repeat(digits)); // первый пиксель после счёта
+        const levelStart = layout.width - HUD_PADDING - measureText('9');
+        assert.ok(levelStart - scoreEnd >= HUD_MIN_GAP, `${width}×${height}: HUD тесный`);
+        assert.ok(layout.frame.x >= 0, `${width}×${height}: рамка левее кадра`);
+        assert.ok(layout.frame.x + layout.frame.width <= layout.width, `${width}×${height}: рамка правее кадра`);
+        assert.equal(layout.origin.x, layout.frame.x + 2);
+      }
+    }
+  });
+
+  test('если кадр шире поля, рамка центрирована', () => {
+    const layout = getLayout(1, 3);
+    const left = layout.frame.x;
+    const right = layout.width - (layout.frame.x + layout.frame.width);
+    assert.ok(Math.abs(left - right) <= 1, `слева ${left}, справа ${right}`);
   });
 
   test('не мутирует состояние', () => {
@@ -258,21 +306,29 @@ describe('composeFrame', () => {
   });
 });
 
-describe('lcd: геометрия без canvas', () => {
+describe('lcd: геометрия', () => {
   test('fitScale — наибольший целый масштаб, влезающий в область', () => {
     // 83×58, область 360×300 CSS px при dpr 3 → 1080×900 физ. px → min(13, 15) = 13.
     assert.equal(fitScale(83, 58, 360, 300, 3), 13);
     assert.equal(fitScale(83, 58, 360, 300, 1), 4);
-    assert.equal(fitScale(83, 58, 10, 10, 1), 1, 'не меньше 1');
+    assert.equal(fitScale(83, 58, 83, 58, 1), 1, 'ровно впритык — масштаб 1');
     assert.equal(fitScale(83, 58, 360, 300, 0), 4, 'некорректный dpr считается за 1');
     assert.equal(fitScale(83, 58, 360, 300, NaN), 4);
   });
 
+  test('fitScale возвращает 0, если кадр не помещается даже в масштабе 1', () => {
+    assert.equal(fitScale(83, 58, 82, 300, 1), 0);
+    assert.equal(fitScale(83, 58, 300, 57, 1), 0);
+    assert.equal(fitScale(83, 58, 0, -20, 1.5), 0);
+    assert.equal(fitScale(83, 58, NaN, 300, 1), 0);
+    assert.equal(fitScale(83, 58, 55.4, 38.7, 1.5), 1, 'учитывает dpr: 83.1×58.05 физ. px');
+  });
+
   test('fitScale никогда не превышает доступную область', () => {
-    for (let w = 83; w < 1000; w += 37) {
+    for (let w = 0; w < 1000; w += 37) {
       for (const dpr of [1, 1.5, 2, 2.625, 3]) {
         const s = fitScale(83, 58, w, 400, dpr);
-        if (s > 1) assert.ok(83 * s <= w * dpr && 58 * s <= 400 * dpr, `w=${w} dpr=${dpr}`);
+        assert.ok(83 * s <= w * dpr && 58 * s <= 400 * dpr, `w=${w} dpr=${dpr}`);
       }
     }
   });
@@ -286,5 +342,281 @@ describe('lcd: геометрия без canvas', () => {
       const m = getDotMetrics(s);
       assert.ok(m.dot >= 1 && m.dot + m.gap === s, `scale ${s}`);
     }
+  });
+
+  test('pixelSnapOffset переносит координату на границу физического пикселя', () => {
+    const near = (a, b) => Math.abs(a - b) < 1e-9;
+    assert.equal(pixelSnapOffset(10, 2), 0);
+    assert.ok(near(pixelSnapOffset(10.3, 2), 0.2), '20.6 → 21 физ. px');
+    assert.ok(near(pixelSnapOffset(10.1, 2), -0.1), '20.2 → 20 физ. px');
+    for (const dpr of [1, 1.5, 2.625, 3]) {
+      for (let pos = 0; pos < 50; pos += 0.37) {
+        const snapped = (pos + pixelSnapOffset(pos, dpr)) * dpr;
+        assert.ok(near(snapped, Math.round(snapped)), `pos=${pos} dpr=${dpr}`);
+        assert.ok(Math.abs(pixelSnapOffset(pos, dpr)) <= 0.5 / dpr + 1e-9);
+      }
+    }
+  });
+});
+
+describe('lcd: watchDevicePixelRatio', () => {
+  function fakeWindow(dpr) {
+    const queries = [];
+    const win = {
+      devicePixelRatio: dpr,
+      matchMedia(media) {
+        const query = {
+          media,
+          listeners: new Set(),
+          addEventListener: (type, fn) => type === 'change' && query.listeners.add(fn),
+          removeEventListener: (type, fn) => type === 'change' && query.listeners.delete(fn),
+        };
+        queries.push(query);
+        return query;
+      },
+    };
+    const change = (next) => {
+      win.devicePixelRatio = next;
+      for (const fn of [...queries.at(-1).listeners]) fn();
+    };
+    return { win, queries, change };
+  }
+
+  test('срабатывает на каждую смену и переподписывается на новое значение', () => {
+    const { win, queries, change } = fakeWindow(1.5);
+    let calls = 0;
+    const stop = watchDevicePixelRatio(() => { calls += 1; }, win);
+    assert.equal(queries[0].media, '(resolution: 1.5dppx)');
+
+    change(2.625);
+    assert.equal(calls, 1);
+    assert.equal(queries.at(-1).media, '(resolution: 2.625dppx)');
+    assert.equal(queries[0].listeners.size, 0, 'старый запрос отписан');
+
+    change(1);
+    assert.equal(calls, 2);
+
+    stop();
+    assert.equal(queries.at(-1).listeners.size, 0, 'после отписки слушателей нет');
+  });
+});
+
+describe('lcd: createLcdRenderer на фейковом canvas', () => {
+  /** Контекст, который записывает заливки: какой стиль и какие прямоугольники. */
+  function fakeContext() {
+    const ctx = {
+      fillStyle: null,
+      ops: [],
+      path: [],
+      beginPath() { ctx.path = []; },
+      rect(x, y, w, h) { ctx.path.push([x, y, w, h]); },
+      fill() { ctx.ops.push({ op: 'fill', style: ctx.fillStyle, rects: ctx.path }); },
+      fillRect(x, y, w, h) { ctx.ops.push({ op: 'fillRect', style: ctx.fillStyle, rect: [x, y, w, h] }); },
+      createPattern(image, repetition) { return { pattern: image, repetition }; },
+      // Сдвиг применяется к записываемым координатам — как у настоящего canvas.
+      transform: [0, 0],
+      setTransform(a, b, c, d, e, f) { ctx.transform = [e, f]; },
+    };
+    const shift = ([x, y, w, h]) => [x + ctx.transform[0], y + ctx.transform[1], w, h];
+    const { rect, fillRect } = ctx;
+    ctx.rect = (...args) => rect(...shift(args));
+    ctx.fillRect = (...args) => fillRect(...shift(args));
+    return ctx;
+  }
+
+  function fakeCanvas(rect = { left: 0, top: 0 }) {
+    const ctx = fakeContext();
+    return {
+      ctx,
+      width: 300,
+      height: 150,
+      style: {},
+      getContext: () => ctx,
+      getBoundingClientRect: () => rect,
+    };
+  }
+
+  function setup({ rect, size = { width: 4, height: 3 }, ResizeObserverImpl = null } = {}) {
+    const canvas = fakeCanvas(rect);
+    const tiles = [];
+    const renderer = createLcdRenderer(canvas, size, {
+      createCanvas: () => {
+        const tile = fakeCanvas();
+        tiles.push(tile);
+        return tile;
+      },
+      ResizeObserverImpl,
+    });
+    return { canvas, renderer, tiles };
+  }
+
+  /** ResizeObserver, который «поддерживает» device-pixel-content-box. */
+  function fakeResizeObserver({ supported = true } = {}) {
+    const instances = [];
+    class FakeResizeObserver {
+      constructor(callback) {
+        this.callback = callback;
+        this.options = null;
+        this.disconnected = false;
+        instances.push(this);
+      }
+
+      observe(target, options) {
+        if (!supported) throw new RangeError('unsupported box');
+        this.options = options;
+      }
+
+      disconnect() { this.disconnected = true; }
+
+      report(inlineSize, blockSize) {
+        this.callback([{ devicePixelContentBoxSize: [{ inlineSize, blockSize }] }]);
+      }
+    }
+    return { FakeResizeObserver, instances };
+  }
+
+  function bitmapWith(width, height, lit) {
+    const b = createBitmap(width, height);
+    for (const [x, y] of lit) setPixel(b, x, y);
+    return b;
+  }
+
+  test('до resize draw ничего не рисует', () => {
+    const { canvas, renderer } = setup();
+    renderer.draw(createBitmap(4, 3));
+    assert.equal(canvas.ctx.ops.length, 0);
+  });
+
+  test('resize задаёт буфер в физических пикселях и CSS-размер', () => {
+    const { canvas, renderer } = setup({ size: { width: 83, height: 58 } });
+    assert.equal(renderer.resize(360, 300, 3), true);
+    assert.equal(renderer.scale, 13);
+    assert.equal(canvas.width, 83 * 13);
+    assert.equal(canvas.height, 58 * 13);
+    assert.equal(canvas.style.width, `${(83 * 13) / 3}px`);
+    assert.equal(canvas.style.height, `${(58 * 13) / 3}px`);
+    assert.equal(canvas.style.visibility, '');
+    assert.equal(renderer.resize(360, 300, 3), false, 'тот же масштаб — без пересборки');
+  });
+
+  test('draw: фон на весь буфер, затем тень и точки ровно по горящим пикселям', () => {
+    const { canvas, renderer } = setup();
+    renderer.resize(4 * 12, 3 * 12, 1); // масштаб 12: dot 10, gap 2, shadow 2
+    canvas.ctx.ops = [];
+    renderer.draw(bitmapWith(4, 3, [[0, 0], [3, 2]]));
+
+    const [bg, shadow, ink] = canvas.ctx.ops;
+    assert.equal(bg.op, 'fillRect');
+    assert.deepEqual(bg.rect, [0, 0, 48, 36]);
+    assert.equal(bg.style.repetition, 'repeat', 'фон — узор');
+
+    assert.equal(shadow.style, DEFAULT_PALETTE.shadow);
+    assert.deepEqual(shadow.rects, [[2, 2, 10, 10], [38, 26, 10, 10]]);
+
+    assert.equal(ink.style, DEFAULT_PALETTE.ink);
+    assert.deepEqual(ink.rects, [[0, 0, 10, 10], [36, 24, 10, 10]]);
+    assert.equal(canvas.ctx.ops.length, 3);
+  });
+
+  test('узор фона — одна ячейка scale×scale, а не полноразмерный буфер', () => {
+    const { renderer, tiles } = setup();
+    renderer.resize(4 * 12, 3 * 12, 1);
+    assert.equal(tiles.length, 1);
+    assert.equal(tiles[0].width, 12);
+    assert.equal(tiles[0].height, 12);
+    const [bg, ghost] = tiles[0].ctx.ops;
+    assert.deepEqual(bg, { op: 'fillRect', style: DEFAULT_PALETTE.background, rect: [0, 0, 12, 12] });
+    assert.deepEqual(ghost, { op: 'fillRect', style: DEFAULT_PALETTE.ghost, rect: [0, 0, 10, 10] });
+  });
+
+  test('без зазора фон — сплошной цвет, тени нет на малых масштабах', () => {
+    const { canvas, renderer, tiles } = setup();
+    renderer.resize(4 * 2, 3 * 2, 1); // масштаб 2: gap 0, shadow 0
+    canvas.ctx.ops = [];
+    renderer.draw(bitmapWith(4, 3, [[1, 1]]));
+    assert.equal(tiles.length, 0);
+    assert.equal(canvas.ctx.ops[0].style, DEFAULT_PALETTE.background);
+    assert.equal(canvas.ctx.ops.length, 2, 'фон + точки, без тени');
+    assert.deepEqual(canvas.ctx.ops[1].rects, [[2, 2, 2, 2]]);
+  });
+
+  test('кадр не помещается — canvas скрыт и не рисуется, потом восстанавливается', () => {
+    const { canvas, renderer } = setup();
+    renderer.resize(40, 30, 1);
+    assert.equal(renderer.resize(3, 2, 1), true);
+    assert.equal(renderer.scale, 0);
+    assert.equal(canvas.style.visibility, 'hidden');
+    canvas.ctx.ops = [];
+    renderer.draw(createBitmap(4, 3));
+    assert.equal(canvas.ctx.ops.length, 0);
+
+    assert.equal(renderer.resize(40, 30, 1), true);
+    assert.equal(canvas.style.visibility, '');
+    renderer.draw(createBitmap(4, 3));
+    assert.ok(canvas.ctx.ops.length > 0);
+  });
+
+  test('canvas сдвигается на долю пикселя к сетке физических пикселей', () => {
+    const { canvas, renderer } = setup({ rect: { left: 10.3, top: 7 } });
+    renderer.resize(40, 30, 2);
+    const match = /^translate\(([-\d.e]+)px, ([-\d.e]+)px\)$/.exec(canvas.style.transform);
+    assert.ok(match, `transform: ${canvas.style.transform}`);
+    assert.ok(Math.abs(Number(match[1]) - 0.2) < 1e-9);
+    assert.equal(Number(match[2]), 0);
+
+    const aligned = setup({ rect: { left: 10, top: 7 } });
+    aligned.renderer.resize(40, 30, 2);
+    assert.equal(aligned.canvas.style.transform, '', 'уже выровнен — без сдвига');
+  });
+
+  test('device-pixel-content-box: буфер = точный размер canvas, кадр по центру', () => {
+    const { FakeResizeObserver, instances } = fakeResizeObserver();
+    const { canvas, renderer } = setup({ ResizeObserverImpl: FakeResizeObserver });
+    assert.deepEqual(instances[0].options, { box: 'device-pixel-content-box' });
+
+    renderer.resize(4 * 12, 3 * 12, 1);
+    assert.equal(canvas.style.width, `${4 * 12 + 0.5}px`, 'полпикселя запаса');
+    renderer.draw(bitmapWith(4, 3, [[0, 0]]));
+
+    // Браузер округлил canvas до 50×37 физ. пикселей (кадр — 48×36).
+    canvas.ctx.ops = [];
+    instances[0].report(50, 37);
+    assert.equal(canvas.width, 50);
+    assert.equal(canvas.height, 37);
+    const [bg, , ink] = canvas.ctx.ops;
+    assert.deepEqual(bg.rect, [0, 0, 50, 37], 'фон — на весь буфер');
+    assert.deepEqual(ink.rects, [[1, 0, 10, 10]], 'кадр сдвинут на floor((50 − 48) / 2) = 1');
+  });
+
+  test('device-pixel-content-box: ручной сдвиг на долю пикселя не применяется', () => {
+    const { FakeResizeObserver } = fakeResizeObserver();
+    const { canvas, renderer } = setup({ rect: { left: 10.3, top: 7.1 }, ResizeObserverImpl: FakeResizeObserver });
+    renderer.resize(40, 30, 2);
+    assert.equal(canvas.style.transform, '');
+  });
+
+  test('device-pixel-content-box: устаревшие и неподходящие размеры игнорируются', () => {
+    const { FakeResizeObserver, instances } = fakeResizeObserver();
+    const { canvas, renderer } = setup({ ResizeObserverImpl: FakeResizeObserver });
+    renderer.resize(4 * 12, 3 * 12, 1);
+    instances[0].report(47, 36); // меньше кадра
+    instances[0].report(96, 72); // от другого масштаба
+    assert.equal(canvas.width, 48);
+    assert.equal(canvas.height, 36);
+  });
+
+  test('без поддержки device-pixel-content-box — обычный буфер без запаса', () => {
+    const { FakeResizeObserver, instances } = fakeResizeObserver({ supported: false });
+    const { canvas, renderer } = setup({ ResizeObserverImpl: FakeResizeObserver });
+    assert.equal(instances[0].disconnected, true);
+    renderer.resize(4 * 12, 3 * 12, 1);
+    assert.equal(canvas.style.width, '48px');
+    assert.equal(canvas.width, 48);
+  });
+
+  test('кадр другого размера — ошибка', () => {
+    const { renderer } = setup();
+    renderer.resize(40, 30, 1);
+    assert.throws(() => renderer.draw(createBitmap(5, 3)), RangeError);
   });
 });

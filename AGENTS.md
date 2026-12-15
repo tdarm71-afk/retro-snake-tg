@@ -30,6 +30,8 @@ Telegram Mini App: классическая «змейка» в ретро-ст�
 - Тесты: `npm test` (встроенный `node --test`, без зависимостей; гоняются в CI на каждый PR)
 - Локальный сервер: `python -m http.server 8000` (из корня репозитория),
   затем открыть http://localhost:8000. Через `file://` ES-модули не грузятся.
+- Проверка чёткости LCD по скриншоту: `python tools/measure_dots.py shot.png`
+  (как снять скриншот при нужном devicePixelRatio — в docstring скрипта).
 
 ## Code style
 

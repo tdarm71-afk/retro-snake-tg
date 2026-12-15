@@ -4,7 +4,7 @@
 
 import { createGame, queueDirection, step, getTickMs, DIRECTIONS, STATUS } from './game/snake.js';
 import { composeFrame, getLayout } from './render/frame.js';
-import { createLcdRenderer } from './render/lcd.js';
+import { createLcdRenderer, watchDevicePixelRatio } from './render/lcd.js';
 
 const GAME_OPTIONS = { width: 20, height: 12, speedLevel: 5 };
 const RESTART_DELAY_MS = 1200;
@@ -64,9 +64,12 @@ function demoTick() {
   }
 }
 
+// Размер области под экран.
 new ResizeObserver(fitToSlot).observe(slot);
-// Смена devicePixelRatio (зум, перенос окна на другой монитор) не меняет
-// размер элемента, но меняет физический масштаб — ловим через resize окна.
+// Смена devicePixelRatio при том же CSS-размере (зум, другой монитор).
+watchDevicePixelRatio(fitToSlot);
+// Сдвиг области без изменения её размера (поворот, safe-area) сбивает
+// выравнивание по физическим пикселям — переснимаем его.
 window.addEventListener('resize', fitToSlot);
 fitToSlot();
 setInterval(demoTick, getTickMs(GAME_OPTIONS.speedLevel));
