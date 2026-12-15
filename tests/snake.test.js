@@ -282,6 +282,26 @@ describe('столкновения с собой', () => {
     assert.equal(next.status, STATUS.OVER);
   });
 
+  test('через край с wrap можно войти в клетку уходящего хвоста', () => {
+    // Поле 3×2: змейка во всю ширину нижней строки, голова у правого края,
+    // хвост в (0, 1) — ровно там, куда голова попадёт через край.
+    const state = gameWith(
+      { snake: cells([2, 1], [1, 1], [0, 1]), food: { x: 0, y: 0 } },
+      { width: 3, height: 2, initialLength: 3 },
+    );
+    const next = step(state);
+    assert.equal(next.status, STATUS.PLAYING);
+    assert.deepEqual(next.snake, cells([0, 1], [2, 1], [1, 1]));
+  });
+
+  test('через край с wrap в клетку растущего хвоста — столкновение', () => {
+    const state = gameWith(
+      { snake: cells([2, 1], [1, 1], [0, 1]), growth: 1, food: { x: 0, y: 0 } },
+      { width: 3, height: 2, initialLength: 3 },
+    );
+    assert.equal(step(state).status, STATUS.OVER);
+  });
+
   test('после конца игры step ничего не меняет', () => {
     const state = gameWith({ status: STATUS.OVER });
     assert.equal(step(state), state);
@@ -322,6 +342,11 @@ describe('инварианты на случайных партиях', () => {
 
     if (state.status === STATUS.PLAYING) {
       assert.ok(food, `${where}: идёт игра, но еды нет`);
+      assert.ok(
+        Number.isInteger(food.x) && Number.isInteger(food.y)
+          && food.x >= 0 && food.x < width && food.y >= 0 && food.y < height,
+        `${where}: еда вне поля (${food.x}, ${food.y})`,
+      );
       assert.ok(!keys.has(`${food.x},${food.y}`), `${where}: еда на змейке`);
       assert.ok(
         snake.length + state.growth < width * height,

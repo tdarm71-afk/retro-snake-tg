@@ -58,6 +58,16 @@ test('nextInt отбрасывает значения из неполного х
   assert.ok(rejected > 50 && rejected < 150, `доля отбраковки неправдоподобна: ${rejected}/200`);
 });
 
+test('nextInt отбрасывает значение, равное limit (граница не включается)', () => {
+  // Для max = 2 693 262 067: limit = 2^32 − (2^32 mod max) = max,
+  // а первый выход ГПСЧ из состояния 1 равен ровно limit.
+  const max = 2_693_262_067;
+  const first = nextUint32(1);
+  assert.equal(first.value, 2 ** 32 - (2 ** 32 % max), 'предусловие: первый выход = limit');
+
+  assert.deepEqual(nextInt(1, max), { value: 11_749_833, state: 3_663_131_627 });
+});
+
 test('nextInt работает на границе max = 2^32', () => {
   const { value, state } = nextInt(9, 2 ** 32);
   const raw = nextUint32(9);
