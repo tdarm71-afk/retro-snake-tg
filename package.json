@@ -1,0 +1,12 @@
+{
+  "name": "retro-snake-tg",
+  "private": true,
+  "type": "module",
+  "description": "Classic retro snake game as a Telegram Mini App",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
