@@ -85,6 +85,9 @@ def main():
     # Шаг сетки берём по самой «плотной» строке (граница рамки).
     counts = [len(runs(r)) for r in rows]
     border = runs(rows[counts.index(max(counts))])
+    if len(border) < 2:
+        print('НЕЛЬЗЯ ИЗМЕРИТЬ: на снимке нет LCD-точек (экран скрыт или не отрисован)')
+        sys.exit(2)
     step = Counter(b[0] - a[0] for a, b in zip(border, border[1:])).most_common(1)[0][0]
     # Проверяем ВСЕ точки кадра: на этих масштабах между точками есть зазор,
     # поэтому каждый отрезок чернил — ровно одна точка.

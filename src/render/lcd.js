@@ -31,6 +31,8 @@ export function getDotMetrics(scale) {
   return { dot: scale - gap, gap, shadow };
 }
 
+const DEVICE_BOX_OPTIONS = Object.freeze({ box: 'device-pixel-content-box' });
+
 function normalizeDpr(dpr) {
   return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
 }
@@ -131,12 +133,26 @@ export function createLcdRenderer(canvas, frameSize, {
       if (box) adoptDeviceSize(box.inlineSize, box.blockSize);
     });
     try {
-      observer.observe(canvas, { box: 'device-pixel-content-box' });
+      observer.observe(canvas, DEVICE_BOX_OPTIONS);
       return observer;
     } catch {
       observer.disconnect();
       return null; // браузер не знает такой box
     }
+  }
+
+  /**
+   * Запрашивает свежий замер. ResizeObserver сообщает только об ИЗМЕНЕНИИ
+   * размера относительно прошлого отчёта, а resize() сбрасывает буфер к
+   * кадр×scale. Если физический размер canvas вернулся к уже сообщённому
+   * (окно сжали и восстановили, или масштаб сменился туда-обратно в одной
+   * задаче), нового события не будет и буфер останется неточным.
+   * Переподписка гарантирует первичное наблюдение после ближайшей раскладки.
+   */
+  function requestDeviceSize() {
+    if (!deviceBox) return;
+    deviceBox.unobserve(canvas);
+    deviceBox.observe(canvas, DEVICE_BOX_OPTIONS);
   }
 
   function adoptDeviceSize(width, height) {
@@ -182,16 +198,31 @@ export function createLcdRenderer(canvas, frameSize, {
     ctx.fill();
   }
 
+  /**
+   * Сдвиг через position: relative + left/top, а не transform: translate —
+   * трансформированный canvas растеризуется отдельно и может снова
+   * «поплыть» на дробном dpr (найдено в ревью замером скриншота).
+   * Относительное смещение не влияет на раскладку соседей.
+   */
   function snapToDevicePixels(dpr) {
-    canvas.style.transform = '';
+    canvas.style.left = '';
+    canvas.style.top = '';
     const rect = canvas.getBoundingClientRect();
     const dx = pixelSnapOffset(rect.left, dpr);
     const dy = pixelSnapOffset(rect.top, dpr);
-    if (dx !== 0 || dy !== 0) canvas.style.transform = `translate(${dx}px, ${dy}px)`;
+    canvas.style.position = 'relative';
+    canvas.style.left = dx === 0 ? '' : `${dx}px`;
+    canvas.style.top = dy === 0 ? '' : `${dy}px`;
+  }
+
+  function clearSnap() {
+    canvas.style.position = '';
+    canvas.style.left = '';
+    canvas.style.top = '';
   }
 
   return {
-    /** Текущий масштаб (0 — кадр не помещается и скрыт). */
+    /** Текущий масштаб (0 — кадр не помещается, canvas убран из раскладки). */
     get scale() {
       return scale;
     },
@@ -203,20 +234,30 @@ export function createLcdRenderer(canvas, frameSize, {
      */
     resize(maxWidth, maxHeight, dpr) {
       const ratio = normalizeDpr(dpr);
-      const nextScale = fitScale(frameSize.width, frameSize.height, maxWidth, maxHeight, ratio);
+      // С device-pixel-content-box CSS-размер берётся с запасом в полпикселя,
+      // чтобы округлённый браузером размер был не меньше кадра (лишнее уйдёт
+      // в поле фона). Запас учитывается и при выборе масштаба, иначе canvas
+      // при точном попадании вылезет за доступную область.
+      const slack = deviceBox ? 0.5 : 0;
+      const nextScale = fitScale(
+        frameSize.width,
+        frameSize.height,
+        maxWidth - slack / ratio,
+        maxHeight - slack / ratio,
+        ratio,
+      );
       const changed = nextScale !== scale;
 
       if (nextScale === 0) {
+        // display: none, а не visibility: hidden — скрытый canvas не должен
+        // занимать место прежнего размера в раскладке.
         scale = 0;
         background = null;
-        canvas.style.visibility = 'hidden';
+        canvas.style.display = 'none';
         return changed;
       }
 
-      canvas.style.visibility = '';
-      // С device-pixel-content-box добавляем полпикселя, чтобы округлённый
-      // браузером размер был не меньше кадра (лишнее уйдёт в поле фона).
-      const slack = deviceBox ? 0.5 : 0;
+      canvas.style.display = '';
       canvas.style.width = `${(frameSize.width * nextScale + slack) / ratio}px`;
       canvas.style.height = `${(frameSize.height * nextScale + slack) / ratio}px`;
       if (changed) {
@@ -225,12 +266,13 @@ export function createLcdRenderer(canvas, frameSize, {
         canvas.width = frameSize.width * scale;
         canvas.height = frameSize.height * scale;
         background = buildBackground();
+        requestDeviceSize();
       }
       // С device-pixel-content-box браузер сам выравнивает canvas по
       // физическим пикселям, и дополнительный сдвиг только мешает
       // (проверено замерами скриншотов в Edge при dpr 1.25–3).
       // Без него — выравниваем вручную.
-      if (deviceBox) canvas.style.transform = '';
+      if (deviceBox) clearSnap();
       else snapToDevicePixels(ratio);
       return changed;
     },
