@@ -1,0 +1,13 @@
+# Секреты
+.env
+.env.*
+*.token
+
+# Системное и редакторы
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node (используется только для тестов)
+node_modules/
