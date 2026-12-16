@@ -11,7 +11,7 @@
 // Сценарии повторяют найденные в ревью PR #2 случаи: дробный dpr, сжатие и
 // восстановление окна, смена одного dpr без события, слишком маленькая
 // область, точное попадание, запасной путь без device-pixel-content-box.
-// Демо-режим на странице замораживается: зерно фиксировано, тиков нет.
+// Запущенная игра замораживается: зерно фиксировано, тиков нет.
 // Поэтому кадр известен заранее (начальное состояние игры), и заодно
 // проверяется, что после изменения размера кадр перерисован без помощи
 // следующего тика.
@@ -69,9 +69,9 @@ const FRAME_TOP_ROW = 7;
 const MIN_MEASURABLE_SCALE = 5;
 /** Буфер может быть больше кадра на 1–2 пикселя (см. adoptDeviceSize в lcd.js). */
 const MAX_BUFFER_EXTRA = 2;
-/** Зерно замороженного демо и его параметры (как GAME_OPTIONS в src/main.js). */
-const DEMO_SEED = 20261216;
-const DEMO_OPTIONS = { width: 20, height: 12, speedLevel: 5 };
+/** Зерно и параметры начальной игры (как поле и скорость меню). */
+const START_SEED = 20261216;
+const START_OPTIONS = { width: 20, height: 12, speedLevel: 5 };
 
 // ——— Очистка при прерывании ———
 // В Windows по Ctrl+C процесс завершается до блоков finally, поэтому всё,
@@ -227,7 +227,7 @@ async function launch(dpr) {
 // Состояние страницы. Сначала (синхронно, до любых await) выполняется
 // tamper — порча страницы для самопроверки — и снимается содержимое
 // буфера. Затем оно сравнивается с эталоном: кадр начального состояния
-// замороженного демо, собранный теми же чистыми функциями (они покрыты
+// замороженной игры, собранный теми же чистыми функциями (они покрыты
 // юнит-тестами), с геометрией точек из getDotMetrics. Пиксель эталона —
 // «чернила», если он внутри точки включённого пикселя кадра; всё
 // остальное (фон, «призраки», тени, поля буфера) — не «чернила».
@@ -251,7 +251,7 @@ const probe = (tamper = '') => `(async () => {
     const [{ createGame }, { composeFrame }, { getDotMetrics }] = await Promise.all([
       load('src/game/snake.js'), load('src/render/frame.js'), load('src/render/lcd.js'),
     ]);
-    const frame = composeFrame(createGame({ seed: ${DEMO_SEED}, ...${JSON.stringify(DEMO_OPTIONS)} }));
+    const frame = composeFrame(createGame({ seed: ${START_SEED}, ...${JSON.stringify(START_OPTIONS)} }));
     const s = Math.floor(w / frame.width);
     if (s < 1 || h < frame.height * s || h > frame.height * s + ${MAX_BUFFER_EXTRA}) {
       content = { error: 'высота буфера ' + h + ' не соответствует масштабу ' + s + ' по ширине ' + w };
@@ -330,14 +330,14 @@ const NO_DEVICE_BOX = `(() => {
   };
 })();`;
 
-// Демо замораживается до загрузки страницы: фиксированное зерно и ни одного
-// тика. Кадр на экране — всегда начальное состояние игры с DEMO_SEED.
-const FREEZE_DEMO = `(() => {
-  crypto.getRandomValues = (array) => array.fill(${DEMO_SEED});
-  window.setInterval = () => 0;
+// Игра замораживается до загрузки страницы: фиксированное зерно и ни одного
+// тика. Кадр на экране — всегда начальное состояние игры с START_SEED.
+const FREEZE_GAME = `(() => {
+  crypto.getRandomValues = (array) => array.fill(${START_SEED});
+  window.requestAnimationFrame = () => 0;
 })();`;
 
-// Порча страницы для самопроверки инструмента. Демо заморожено, поэтому
+// Порча страницы для самопроверки инструмента. Игра заморожена, поэтому
 // испорченный кадр сам не перерисуется — после порчи страница
 // перезагружается.
 const TAMPER_HIDE_BEZEL = `document.getElementById('lcd').parentElement.hidden = true;`;
@@ -416,15 +416,36 @@ async function run() {
    * @param {number} dpr
    * @param {object} [opts]
    * @param {boolean} [opts.fallback=false] без device-pixel-content-box
-   * @param {boolean} [opts.freeze=true] заморозить демо (эталонный кадр)
+   * @param {boolean} [opts.freeze=true] заморозить игру (эталонный кадр)
    */
   async function session(dpr, { fallback = false, freeze = true } = {}) {
     const browser = await launch(dpr);
     const { send } = browser;
     await send('Page.enable');
     await send('Runtime.enable');
-    if (freeze) await send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_DEMO });
+    if (freeze) await send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_GAME });
     if (fallback) await send('Page.addScriptToEvaluateOnNewDocument', { source: NO_DEVICE_BOX });
+
+    async function loadGame(method, params) {
+      const { result: previousPage } = await send('Runtime.evaluate', { expression: 'performance.timeOrigin' });
+      await send(method, params);
+      // CDP может подтвердить перезагрузку, пока Runtime ещё видит прежний документ.
+      const ready = `performance.timeOrigin !== ${previousPage.value} && ${READY}`;
+      for (let i = 0; i < 50; i += 1) {
+        const { result } = await send('Runtime.evaluate', { expression: ready });
+        if (result.value === true) {
+          const started = await send('Runtime.evaluate', { expression: `(() => {
+            document.getElementById('start-game').click();
+            return document.getElementById('menu-panel').hidden;
+          })()` });
+          if (started.result.value !== true) throw new Error('игра не запустилась из меню');
+          await sleep(SETTLE_MS);
+          return;
+        }
+        await sleep(100);
+      }
+      throw new Error('LCD-экран не готов после загрузки страницы');
+    }
 
     const api = {
       async viewport(width, height, emulatedDpr = 0) {
@@ -447,24 +468,10 @@ async function run() {
         return true;
       },
       async open() {
-        await send('Page.navigate', { url });
-        await api.waitReady();
+        await loadGame('Page.navigate', { url });
       },
       async reload() {
-        await send('Page.reload', { ignoreCache: true });
-        await api.waitReady();
-      },
-      /**
-       * Ждёт, пока страница загрузится и экран будет подогнан (или скрыт).
-       * Не дождались за 5 с — не падаем: check() отметит неподогнанный буфер.
-       */
-      async waitReady() {
-        for (let i = 0; i < 50; i += 1) {
-          const { result } = await send('Runtime.evaluate', { expression: READY });
-          if (result.value === true) break;
-          await sleep(100);
-        }
-        await sleep(SETTLE_MS);
+        await loadGame('Page.reload', { ignoreCache: true });
       },
       async state(tamper) {
         const { result } = await send('Runtime.evaluate', { expression: probe(tamper), awaitPromise: true });
@@ -623,7 +630,7 @@ async function run() {
     });
 
     console.log('— Смена одного dpr без события, эмуляция (ревью №2)');
-    // Демо не заморожено: здесь важен именно тик — draw() должен заметить
+    // Игра идёт: здесь важен именно тик — draw() должен заметить
     // смену dpr, о которой браузер не сообщает событием.
     await withSession(1, { freeze: false }, async (page) => {
       await page.viewport(390, 844, 1.5);

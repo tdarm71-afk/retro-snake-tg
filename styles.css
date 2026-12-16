@@ -52,6 +52,7 @@ body {
 
 /* Область под экран: занимает всё место над управлением. */
 .screen-slot {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -81,6 +82,70 @@ body {
   image-rendering: pixelated;
 }
 
+.screen-panel {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  touch-action: pan-y;
+  color: #242d1f;
+  font: 600 14px/1.3 ui-monospace, Consolas, monospace;
+}
+
+.screen-panel[hidden] { display: none; }
+
+.panel-card {
+  width: min(100%, 290px);
+  max-height: 100%;
+  overflow: auto;
+  touch-action: pan-y;
+  padding: clamp(8px, 2vmin, 16px);
+  border: 2px solid #48543b;
+  border-radius: 8px;
+  background: #c4cf9f;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.panel-card h1,
+.panel-card h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+}
+
+.panel-card p { margin: 0 0 8px; }
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-actions button,
+.panel-actions select {
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid #48543b;
+  border-radius: 4px;
+  background: #dae2ba;
+  color: inherit;
+  font: inherit;
+  color-scheme: light;
+}
+
+.panel-actions .primary-action {
+  background: #303d27;
+  color: #eff4d8;
+}
+
+.panel-actions button { cursor: pointer; }
+
+.panel-actions :focus-visible {
+  outline: 2px solid #242d1f;
+  outline-offset: 2px;
+}
+
 .controls {
   flex: 0 0 38%;
   min-height: 0;
@@ -89,8 +154,7 @@ body {
   justify-content: center;
 }
 
-/* Крестовина 3×3: кнопки по краям креста, центр пуст. Квадрат по меньшей
-   стороне области управления. */
+/* Крестовина 3×3 с паузой в центре. Квадрат по меньшей стороне области. */
 .dpad {
   --dpad-size: min(100%, 260px);
   height: var(--dpad-size);
@@ -120,8 +184,13 @@ body {
   box-shadow: inset 0 0 0 1px var(--bezel-edge);
 }
 
+.dpad-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Стрелка — треугольник из рамок, указывает вверх; повороты ниже. */
-.dpad-button::after {
+.dpad-button[data-direction]::after {
   content: '';
   position: absolute;
   left: 50%;
@@ -130,6 +199,17 @@ body {
   border-bottom: 12px solid #b3c38e;
   border-top-width: 0;
   transform: translate(-50%, -50%) rotate(var(--arrow-rotate, 0deg));
+}
+
+.dpad-pause { grid-area: 2 / 2; }
+
+.dpad-pause::after {
+  content: '';
+  display: block;
+  width: 12px;
+  height: 15px;
+  margin: auto;
+  border-inline: 4px solid #b3c38e;
 }
 
 .dpad-up { grid-area: 1 / 2; }
