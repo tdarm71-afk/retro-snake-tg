@@ -7,6 +7,7 @@ import { bindSwipe } from './input/swipe.js';
 import { bindDpad } from './input/dpad.js';
 import { createRecordStore } from './platform/records.js';
 import { createTelegramPlatform } from './platform/telegram.js';
+import { createGameAudio } from './platform/audio.js';
 
 const BOARD = { width: 20, height: 12 };
 const VIEW = { MENU: 'menu', PLAYING: 'playing', PAUSED: 'paused', RESULT: 'result' };
@@ -14,6 +15,7 @@ const VIEW = { MENU: 'menu', PLAYING: 'playing', PAUSED: 'paused', RESULT: 'resu
 const device = document.querySelector('.device');
 const canvas = document.getElementById('lcd');
 const speedSelect = document.getElementById('speed-level');
+const soundToggle = document.getElementById('sound-enabled');
 const dpad = document.getElementById('dpad');
 const dpadButtons = dpad.querySelectorAll('button');
 const startButton = document.getElementById('start-game');
@@ -50,6 +52,10 @@ let unbindSwipe;
 let storage;
 try { storage = window.localStorage; }
 catch { /* В приватном режиме игра может работать без хранилища. */ }
+
+const audio = createGameAudio({ storage });
+soundToggle.checked = audio.enabled;
+soundToggle.addEventListener('change', () => audio.setEnabled(soundToggle.checked));
 
 const bestScoreLabels = device.querySelectorAll('[data-best-score]');
 const records = createRecordStore({
@@ -105,7 +111,9 @@ function pauseGame() {
 
 function showResult() {
   stopLoop();
-  telegram.feedback(state.status === STATUS.WON ? 'success' : 'error');
+  const cue = state.status === STATUS.WON ? 'success' : 'error';
+  telegram.feedback(cue);
+  audio.play(cue);
   resultTitle.textContent = state.status === STATUS.WON ? 'Победа' : 'Конец игры';
   resultScore.textContent = `Счёт: ${state.score}`;
   showView(VIEW.RESULT, restartButton);
@@ -126,6 +134,7 @@ function frame(time) {
   if (state.score > scoreBefore) {
     records.record(state.score);
     telegram.feedback('food');
+    if (state.status === STATUS.PLAYING) audio.play('food');
   }
   if (ticks > 0) render();
   if (state.status !== STATUS.PLAYING) {
@@ -137,6 +146,7 @@ function frame(time) {
 
 function resumeGame() {
   if (view === VIEW.PLAYING || document.hidden) return;
+  audio.unlock();
   showView(VIEW.PLAYING, canvas);
   ticksAt = createTickClock(getTickMs(state.speedLevel));
   unbindKeyboard = bindKeyboard(window, onDirection);
