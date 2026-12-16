@@ -9,7 +9,8 @@ import { createLcdRenderer, watchDevicePixelRatio } from './lcd.js';
  * @param {object} options
  * @param {HTMLCanvasElement} options.canvas
  * @param {HTMLElement} options.slot область, в которую вписывается экран
- *   (без собственных padding/border: берётся её getBoundingClientRect)
+ *   (без собственных padding/border и без transform у неё и предков:
+ *   берётся её getBoundingClientRect, то есть внешний размер на экране)
  * @param {HTMLElement} options.bezel корпус вокруг canvas (его padding
  *   вычитается из области; при масштабе 0 корпус скрывается)
  * @param {{ width: number, height: number }} options.frameSize размер кадра

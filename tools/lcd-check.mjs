@@ -6,24 +6,37 @@
 // Использование:
 //   python -m http.server 8000          # в корне репозитория, отдельно
 //   node tools/lcd-check.mjs [--url http://127.0.0.1:8000/] [--browser путь] [--smoke]
-//   (--smoke — одна проверка вместо полного прогона, ~7 мин)
+//   (--smoke — одна проверка вместо полного прогона, ~5 мин)
 //
 // Сценарии повторяют найденные в ревью PR #2 случаи: дробный dpr, сжатие и
 // восстановление окна, смена одного dpr без события, слишком маленькая
 // область, точное попадание, запасной путь без device-pixel-content-box.
+// Демо-режим на странице замораживается: зерно фиксировано, тиков нет.
+// Поэтому кадр известен заранее (начальное состояние игры), и заодно
+// проверяется, что после изменения размера кадр перерисован без помощи
+// следующего тика.
+//
 // Для каждого шага проверяется:
 //   visible  — экран виден или скрыт ровно так, как ожидает сценарий;
 //              скрытый корпус не занимает места;
-//   buffer   — буфер canvas совпадает с его размером в физических пикселях;
-//   content  — в буфере нарисована рамка поля, а зазор внутри неё пуст
-//              (ловит пустой или залитый canvas при любом масштабе);
+//   buffer   — ширина и высота буфера соответствуют одному масштабу кадра
+//              (с запасом до 2 пикселей) и совпадают с размером canvas в
+//              физических пикселях;
+//   content  — каждый пиксель буфера совпадает с эталоном: точки
+//              эталонного кадра (рамка, HUD, змейка, еда) — «чернила»,
+//              всё остальное — нет;
 //   bezel    — корпус не выходит за область экрана;
 //   dots     — все точки кадра на скриншоте одной ширины и на одной сетке
 //              (при масштабе < 5 точки без зазора — тогда проверяется лишь,
-//              что на скриншоте вообще есть «чернила»).
+//              что на скриншоте вообще есть «чернила»); у скрытого экрана
+//              на снимке не должно быть ни одного пикселя «чернил».
 // В конце — самопроверка: инструмент портит страницу (прячет корпус,
-// заливает canvas фоном) и убеждается, что проверка это замечает.
-// Код выхода 1, если хоть одна проверка не прошла.
+// заливает canvas фоном, оставляет одну полосу рамки, стирает одну точку,
+// рисует «чернила» на месте скрытого экрана) и убеждается, что проверка
+// это замечает.
+// Ctrl+C (а также SIGTERM, SIGBREAK, закрытие консоли) закрывает браузер
+// и удаляет временные каталоги перед выходом.
+// Код выхода 1, если хоть одна проверка не прошла; 130 — если прервано.
 //
 // Важно: настоящий devicePixelRatio задаётся только флагом
 // --force-device-scale-factor при запуске браузера, поэтому на каждый dpr —
@@ -54,6 +67,47 @@ const FRAME_HEIGHT = 58;
 const FRAME_TOP_ROW = 7;
 /** Ниже этого масштаба между точками нет зазора и measure_dots неприменим. */
 const MIN_MEASURABLE_SCALE = 5;
+/** Буфер может быть больше кадра на 1–2 пикселя (см. adoptDeviceSize в lcd.js). */
+const MAX_BUFFER_EXTRA = 2;
+/** Зерно замороженного демо и его параметры (как GAME_OPTIONS в src/main.js). */
+const DEMO_SEED = 20261216;
+const DEMO_OPTIONS = { width: 20, height: 12, speedLevel: 5 };
+
+// ——— Очистка при прерывании ———
+// В Windows по Ctrl+C процесс завершается до блоков finally, поэтому всё,
+// что нужно убрать (браузеры, временные каталоги), регистрируется здесь,
+// а обработчик сигналов вызывает очистку сам. Обработчики ставятся до
+// создания первого временного ресурса.
+
+/** Очистки незавершённых ресурсов: () => Promise<void>. */
+const cleanups = new Set();
+let interrupted = false;
+
+function onInterrupt(signal) {
+  if (interrupted) return;
+  interrupted = true;
+  console.log(`\nПрервано (${signal}): закрываю браузер и удаляю временные каталоги…`);
+  Promise.allSettled([...cleanups].map((cleanup) => cleanup()))
+    .finally(() => process.exit(130));
+}
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(signal, onInterrupt);
+
+/** Временный каталог; удаление с повторами — файлы могут быть ещё заняты. */
+function makeTempDir(prefix) {
+  if (interrupted) throw new Error('прервано');
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+async function removeDir(dir) {
+  for (let i = 0; i < 20; i += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      await sleep(100);
+    }
+  }
+}
 
 function findBrowser() {
   const candidates = [
@@ -75,8 +129,9 @@ function findBrowser() {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function launch(dpr) {
-  const profile = mkdtempSync(join(tmpdir(), 'lcd-check-'));
-  const proc = spawn(findBrowser(), [
+  const browserPath = findBrowser();
+  const profile = makeTempDir('lcd-check-');
+  const proc = spawn(browserPath, [
     '--headless=new',
     '--disable-gpu',
     '--hide-scrollbars',
@@ -86,31 +141,15 @@ async function launch(dpr) {
     `--user-data-dir=${profile}`,
     'about:blank',
   ], { stdio: 'ignore' });
-
-  const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await sleep(100);
-  if (!existsSync(portFile)) throw new Error('браузер не открыл порт отладки');
-  const port = readFileSync(portFile, 'utf8').split('\n')[0].trim();
-
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const page = targets.find((t) => t.type === 'page');
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
+  const exited = new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) resolve();
+    else proc.once('exit', resolve);
   });
+  const isRunning = () => proc.exitCode === null && proc.signalCode === null;
 
+  let ws = null;
   let nextId = 1;
   const pending = new Map();
-  ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(`${msg.error.message}`));
-      else resolve(msg.result);
-    }
-  };
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextId;
     nextId += 1;
@@ -118,49 +157,81 @@ async function launch(dpr) {
     ws.send(JSON.stringify({ id, method, params }));
   });
 
-  const close = async () => {
-    // proc.kill() в Windows завершает только главный процесс, а дочерние
-    // процессы браузера остаются висеть. Поэтому: штатное закрытие через
-    // CDP, а если браузер не вышел — принудительно всё дерево процессов.
-    const exited = new Promise((resolve) => {
-      if (proc.exitCode !== null) resolve();
-      else proc.once('exit', resolve);
-    });
-    try {
-      await Promise.race([send('Browser.close'), sleep(2000)]);
-    } catch {
-      // соединение могло закрыться раньше ответа — это нормально
-    }
-    ws.close();
-    await Promise.race([exited, sleep(3000)]);
-    if (proc.exitCode === null) {
-      try {
-        if (process.platform === 'win32') {
-          execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
-        } else {
-          proc.kill('SIGKILL');
+  let closing = null;
+  /** Закрывает браузер и удаляет профиль. Повторный вызов ждёт первый. */
+  const close = () => {
+    closing ??= (async () => {
+      // proc.kill() в Windows завершает только главный процесс, а дочерние
+      // процессы браузера остаются висеть. Поэтому: штатное закрытие через
+      // CDP, а если браузер не вышел — принудительно всё дерево процессов.
+      if (ws?.readyState === WebSocket.OPEN) {
+        try {
+          await Promise.race([send('Browser.close'), sleep(2000)]);
+        } catch {
+          // соединение могло закрыться раньше ответа — это нормально
         }
-      } catch {
-        // процесс уже завершился
       }
-      await Promise.race([exited, sleep(2000)]);
-    }
-    // Профиль может быть ещё занят процессом браузера — удаляем с повторами.
-    for (let i = 0; i < 20; i += 1) {
-      try {
-        rmSync(profile, { recursive: true, force: true });
-        return;
-      } catch {
-        await sleep(100);
+      ws?.close();
+      await Promise.race([exited, sleep(3000)]);
+      if (isRunning()) {
+        try {
+          if (process.platform === 'win32') {
+            execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+          } else {
+            proc.kill('SIGKILL');
+          }
+        } catch {
+          // процесс уже завершился
+        }
+        await Promise.race([exited, sleep(2000)]);
       }
-    }
+      // Профиль может быть ещё занят процессом браузера — удаляем с повторами.
+      await removeDir(profile);
+      cleanups.delete(close);
+    })();
+    return closing;
   };
+  // Регистрируем сразу после запуска: прерывание во время ожидания порта
+  // тоже должно закрыть браузер и удалить профиль.
+  cleanups.add(close);
+
+  try {
+    const portFile = join(profile, 'DevToolsActivePort');
+    for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await sleep(100);
+    if (!existsSync(portFile)) throw new Error('браузер не открыл порт отладки');
+    const port = readFileSync(portFile, 'utf8').split('\n')[0].trim();
+
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const page = targets.find((t) => t.type === 'page');
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = reject;
+    });
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(`${msg.error.message}`));
+        else resolve(msg.result);
+      }
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
   return { send, close };
 }
 
 // Состояние страницы. Сначала (синхронно, до любых await) выполняется
-// tamper — порча страницы для самопроверки — и читается содержимое буфера.
-// Затем — точный размер canvas в физических пикселях (тот же
+// tamper — порча страницы для самопроверки — и снимается содержимое
+// буфера. Затем оно сравнивается с эталоном: кадр начального состояния
+// замороженного демо, собранный теми же чистыми функциями (они покрыты
+// юнит-тестами), с геометрией точек из getDotMetrics. Пиксель эталона —
+// «чернила», если он внутри точки включённого пикселя кадра; всё
+// остальное (фон, «призраки», тени, поля буфера) — не «чернила».
+// Ещё снимаются точный размер canvas в физических пикселях (тот же
 // device-pixel-content-box, что видит рендерер) и прямоугольники.
 const probe = (tamper = '') => `(async () => {
   ${tamper}
@@ -168,24 +239,48 @@ const probe = (tamper = '') => `(async () => {
   const bezel = canvas.parentElement;
   const slot = document.getElementById('screen-slot');
   const hidden = getComputedStyle(canvas).display === 'none' || bezel.hidden;
+  const w = canvas.width;
+  const h = canvas.height;
+  const data = hidden || w === 0 || h === 0
+    ? null
+    : canvas.getContext('2d').getImageData(0, 0, w, h).data;
 
-  let frameDrawn = null;
-  let interiorClear = null;
-  if (!hidden) {
-    const w = canvas.width;
-    const h = canvas.height;
-    const s = Math.floor(w / ${FRAME_WIDTH});
-    const ox = Math.floor((w - ${FRAME_WIDTH} * s) / 2);
-    const oy = Math.floor((h - ${FRAME_HEIGHT} * s) / 2);
-    if (s >= 1) {
-      const data = canvas.getContext('2d').getImageData(0, 0, w, h).data;
-      const ink = (x, y) => {
-        const i = (y * w + x) * 4;
-        return data[i] < 70 && data[i + 1] - data[i + 2] > 12;
-      };
-      const cols = [...Array(${FRAME_WIDTH}).keys()];
-      frameDrawn = cols.every((x) => ink(ox + x * s, oy + ${FRAME_TOP_ROW} * s));
-      interiorClear = cols.slice(1, -1).every((x) => !ink(ox + x * s, oy + ${FRAME_TOP_ROW + 1} * s));
+  let content = null;
+  if (data) {
+    const load = (path) => import(new URL(path, location.href).href);
+    const [{ createGame }, { composeFrame }, { getDotMetrics }] = await Promise.all([
+      load('src/game/snake.js'), load('src/render/frame.js'), load('src/render/lcd.js'),
+    ]);
+    const frame = composeFrame(createGame({ seed: ${DEMO_SEED}, ...${JSON.stringify(DEMO_OPTIONS)} }));
+    const s = Math.floor(w / frame.width);
+    if (s < 1 || h < frame.height * s || h > frame.height * s + ${MAX_BUFFER_EXTRA}) {
+      content = { error: 'высота буфера ' + h + ' не соответствует масштабу ' + s + ' по ширине ' + w };
+    } else {
+      const { dot } = getDotMetrics(s);
+      const ox = Math.floor((w - frame.width * s) / 2);
+      const oy = Math.floor((h - frame.height * s) / 2);
+      let mismatches = 0;
+      let missing = 0;
+      let first = null;
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const fx = Math.floor((x - ox) / s);
+          const fy = Math.floor((y - oy) / s);
+          const inFrame = x >= ox && y >= oy && fx < frame.width && fy < frame.height;
+          const want = inFrame
+            && frame.pixels[fy * frame.width + fx] === 1
+            && x - ox - fx * s < dot
+            && y - oy - fy * s < dot;
+          const i = (y * w + x) * 4;
+          const got = data[i] < 70 && data[i + 1] - data[i + 2] > 12;
+          if (got !== want) {
+            mismatches += 1;
+            if (want) missing += 1;
+            first ??= { x, y, want };
+          }
+        }
+      }
+      content = { scale: s, mismatches, missing, first, frameDots: frame.pixels.reduce((a, b) => a + b, 0) };
     }
   }
 
@@ -211,8 +306,7 @@ const probe = (tamper = '') => `(async () => {
     buffer: [canvas.width, canvas.height],
     deviceBox,
     hidden,
-    frameDrawn,
-    interiorClear,
+    content,
     bezel: rect(bezel),
     slot: rect(slot),
   });
@@ -236,32 +330,79 @@ const NO_DEVICE_BOX = `(() => {
   };
 })();`;
 
-// Порча страницы для самопроверки инструмента.
+// Демо замораживается до загрузки страницы: фиксированное зерно и ни одного
+// тика. Кадр на экране — всегда начальное состояние игры с DEMO_SEED.
+const FREEZE_DEMO = `(() => {
+  crypto.getRandomValues = (array) => array.fill(${DEMO_SEED});
+  window.setInterval = () => 0;
+})();`;
+
+// Порча страницы для самопроверки инструмента. Демо заморожено, поэтому
+// испорченный кадр сам не перерисуется — после порчи страница
+// перезагружается.
 const TAMPER_HIDE_BEZEL = `document.getElementById('lcd').parentElement.hidden = true;`;
-const TAMPER_BLANK_CANVAS = `{
+/** Общая часть: canvas, масштаб, смещение кадра и заливка фоном. */
+const TAMPER_PRELUDE = `
   const c = document.getElementById('lcd');
   const x = c.getContext('2d');
+  const s = Math.floor(c.width / ${FRAME_WIDTH});
+  const ox = Math.floor((c.width - ${FRAME_WIDTH} * s) / 2);
+  const oy = Math.floor((c.height - ${FRAME_HEIGHT} * s) / 2);
+  const dot = s >= 5 ? s - Math.max(1, Math.round(s / 6)) : s;
   x.setTransform(1, 0, 0, 1, 0, 0);
-  x.fillStyle = '#b3c38e';
+  x.fillStyle = '#b3c38e';`;
+const TAMPER_BLANK_CANVAS = `{${TAMPER_PRELUDE}
   x.fillRect(0, 0, c.width, c.height);
 }`;
+/** Остаётся только верхняя граница рамки — точками, как настоящая. */
+const TAMPER_TOP_ROW_ONLY = `{${TAMPER_PRELUDE}
+  x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#232c18';
+  for (let i = 0; i < ${FRAME_WIDTH}; i += 1) x.fillRect(ox + i * s, oy + ${FRAME_TOP_ROW} * s, dot, dot);
+}`;
+/** Стёрта одна точка: правый нижний угол рамки. */
+const TAMPER_ERASE_ONE_DOT = `{${TAMPER_PRELUDE}
+  x.fillRect(ox + ${FRAME_WIDTH - 1} * s, oy + ${FRAME_HEIGHT - 1} * s, s, s);
+}`;
+/** Квадрат 2×2 цвета «чернил» посреди области скрытого экрана. */
+const TAMPER_INK_IN_SLOT = `{
+  const r = document.getElementById('screen-slot').getBoundingClientRect();
+  const d = document.createElement('div');
+  d.style.cssText = 'position: fixed; z-index: 9; width: 2px; height: 2px; background: #232c18;'
+    + 'left: ' + Math.round(r.left + r.width / 2) + 'px; top: ' + Math.round(r.top + r.height / 2 - 1) + 'px';
+  document.body.append(d);
+}`;
 
-function runPython(file, extra = []) {
+/** Код завершения процесса, убитого по Ctrl+C в Windows (STATUS_CONTROL_C_EXIT). */
+const CONTROL_C_EXIT = 0xC000013A;
+
+async function runPython(file, extra = []) {
   try {
     return execFileSync('python', [join(here, 'measure_dots.py'), ...extra, file], {
       encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
     }).trim();
   } catch (error) {
+    // Python убит прерыванием: даём обработчику сигнала (он срабатывает
+    // только между синхронными участками) пометить прогон прерванным.
+    if (error.signal || error.status === CONTROL_C_EXIT) await sleep(1000);
     return String(error.stdout ?? error.message).trim();
   }
 }
 
 async function run() {
   const results = [];
-  const shotDir = mkdtempSync(join(tmpdir(), 'lcd-shots-'));
+  const shotDir = makeTempDir('lcd-shots-');
+  const removeShots = async () => {
+    await removeDir(shotDir);
+    cleanups.delete(removeShots);
+  };
+  cleanups.add(removeShots);
   let shot = 0;
 
   function report(label, failures, info, { expectFailure = false } = {}) {
+    // Ctrl+C прерывает и дочерний measure_dots.py: его пустой ответ — не
+    // результат проверки, и печатать ложный FAIL незачем.
+    if (interrupted) return;
     const ok = expectFailure ? failures.length > 0 : failures.length === 0;
     results.push({ label, ok });
     const details = expectFailure
@@ -270,12 +411,19 @@ async function run() {
     console.log(`${ok ? 'OK  ' : 'FAIL'} ${label} — ${info}${details}`);
   }
 
-  /** Сессия браузера с настоящим dpr. */
-  async function session(dpr, { fallback = false } = {}) {
+  /**
+   * Сессия браузера с настоящим dpr.
+   * @param {number} dpr
+   * @param {object} [opts]
+   * @param {boolean} [opts.fallback=false] без device-pixel-content-box
+   * @param {boolean} [opts.freeze=true] заморозить демо (эталонный кадр)
+   */
+  async function session(dpr, { fallback = false, freeze = true } = {}) {
     const browser = await launch(dpr);
     const { send } = browser;
     await send('Page.enable');
     await send('Runtime.enable');
+    if (freeze) await send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_DEMO });
     if (fallback) await send('Page.addScriptToEvaluateOnNewDocument', { source: NO_DEVICE_BOX });
 
     const api = {
@@ -284,6 +432,19 @@ async function run() {
           width, height, deviceScaleFactor: emulatedDpr, mobile: false,
         });
         await sleep(SETTLE_MS);
+      },
+      /**
+       * Эмуляция вырезов экрана (env(safe-area-inset-*)).
+       * @returns {Promise<boolean>} false — браузер такую эмуляцию не умеет
+       */
+      async safeArea(insets) {
+        try {
+          await send('Emulation.setSafeAreaInsetsOverride', { insets });
+        } catch {
+          return false;
+        }
+        await sleep(SETTLE_MS);
+        return true;
       },
       async open() {
         await send('Page.navigate', { url });
@@ -332,9 +493,12 @@ async function run() {
         }
 
         if (!state.hidden) {
-          const extra = state.buffer[0] - FRAME_WIDTH * Math.floor(state.buffer[0] / FRAME_WIDTH);
-          if (state.buffer[0] < FRAME_WIDTH || extra > 2) {
-            failures.push(`буфер ${state.buffer.join('×')} не соответствует кадру ${FRAME_WIDTH}·scale — экран не подогнан`);
+          const [bufferWidth, bufferHeight] = state.buffer;
+          const bufferScale = Math.floor(bufferWidth / FRAME_WIDTH);
+          const fitsScale = (size, frame) => size >= frame * bufferScale
+            && size <= frame * bufferScale + MAX_BUFFER_EXTRA;
+          if (bufferScale < 1 || !fitsScale(bufferWidth, FRAME_WIDTH) || !fitsScale(bufferHeight, FRAME_HEIGHT)) {
+            failures.push(`буфер ${state.buffer.join('×')} не соответствует кадру ${FRAME_WIDTH}×${FRAME_HEIGHT} в одном масштабе — экран не подогнан`);
           }
           if (expectExactBuffer) {
             if (!state.deviceBox) {
@@ -345,8 +509,16 @@ async function run() {
               if (bw !== dw || bh !== dh) failures.push(`buffer ${bw}×${bh} ≠ device ${dw}×${dh}`);
             }
           }
-          if (!state.frameDrawn) failures.push('в буфере не нарисована рамка поля');
-          if (state.interiorClear === false) failures.push('зазор внутри рамки не пуст');
+          const { content } = state;
+          if (!content) {
+            failures.push('буфер canvas не прочитан');
+          } else if (content.error) {
+            failures.push(content.error);
+          } else if (content.mismatches > 0) {
+            const { x, y, want } = content.first;
+            failures.push(`кадр не совпал с эталоном: ${content.mismatches} пикс. (не хватает «чернил»: ${content.missing}), `
+              + `первый — (${x}, ${y}), ожидались ${want ? '«чернила»' : 'не «чернила»'}`);
+          }
           const [bl, bt, br, bb] = state.bezel;
           const [sl, st, sr, sb] = state.slot;
           const eps = 0.01;
@@ -368,22 +540,28 @@ async function run() {
         const scale = Math.floor(state.buffer[0] / FRAME_WIDTH);
         let dots;
         if (state.hidden) {
-          const out = runPython(file);
-          if (!out.startsWith('НЕЛЬЗЯ ИЗМЕРИТЬ')) failures.push(`экран скрыт, но на снимке точки: ${out}`);
-          dots = 'точек нет';
+          // Не «НЕЛЬЗЯ ИЗМЕРИТЬ»: так measure_dots отвечает и тогда, когда
+          // чернила есть, но шаг сетки по ним не определить.
+          const out = await runPython(file, ['--ink']);
+          const count = Number(/ЧЕРНИЛ: (\d+)/.exec(out)?.[1] ?? NaN);
+          if (count !== 0) failures.push(`экран скрыт, но на снимке «чернила»: ${out}`);
+          dots = count === 0 ? 'чернил на снимке нет' : `на снимке ${out}`;
         } else if (scale < MIN_MEASURABLE_SCALE) {
-          const out = runPython(file, ['--ink']);
+          const out = await runPython(file, ['--ink']);
           const count = Number(/ЧЕРНИЛ: (\d+)/.exec(out)?.[1] ?? 0);
           if (count === 0) failures.push(`на скриншоте нет точек: ${out}`);
           dots = `масштаб ${scale}: точки без зазора, на снимке ${count} пикс. чернил`;
         } else {
-          const out = runPython(file);
+          const out = await runPython(file);
           const even = out.startsWith('РОВНО');
           if (!even) failures.push(`dots: ${out}`);
           dots = `масштаб ${scale}, точки ${even ? 'ровные' : 'НЕРОВНЫЕ'}`;
         }
 
-        const info = state.hidden ? 'экран скрыт' : `буфер ${state.buffer.join('×')}, ${dots}`;
+        const frameInfo = state.content?.mismatches === 0 ? ', кадр = эталон' : '';
+        const info = state.hidden
+          ? `экран скрыт, ${dots}`
+          : `буфер ${state.buffer.join('×')}${frameInfo}, ${dots}`;
         report(label, failures, info, { expectFailure });
       },
       close: browser.close,
@@ -409,7 +587,7 @@ async function run() {
         await page.check('smoke 393×852 @2.625');
       });
     } finally {
-      rmSync(shotDir, { recursive: true, force: true });
+      await removeShots();
     }
     const failed = results.filter((r) => !r.ok).length;
     console.log(`\nИтого: ${results.length - failed}/${results.length} проверок прошло`);
@@ -445,7 +623,9 @@ async function run() {
     });
 
     console.log('— Смена одного dpr без события, эмуляция (ревью №2)');
-    await withSession(1, {}, async (page) => {
+    // Демо не заморожено: здесь важен именно тик — draw() должен заметить
+    // смену dpr, о которой браузер не сообщает событием.
+    await withSession(1, { freeze: false }, async (page) => {
       await page.viewport(390, 844, 1.5);
       await page.open();
       const before = (await page.state()).buffer;
@@ -484,20 +664,50 @@ async function run() {
       });
     }
 
+    console.log('— Смена ориентации с вырезами экрана (ревью №4)');
+    for (const dpr of [2.625, 3]) {
+      await withSession(dpr, {}, async (page) => {
+        await page.viewport(393, 852);
+        await page.safeArea({ top: 47, left: 0, bottom: 34, right: 0 });
+        await page.open();
+        await page.check(`393×852 @${dpr} портрет, вырезы`);
+        await page.viewport(844, 390);
+        const emulated = await page.safeArea({ top: 0, left: 47, bottom: 21, right: 47 });
+        await page.check(`844×390 @${dpr} ландшафт${emulated ? ', вырезы' : ' (вырезы не эмулируются)'}`);
+        await page.viewport(393, 852);
+        await page.safeArea({ top: 47, left: 0, bottom: 34, right: 0 });
+        await page.check(`393×852 @${dpr} снова портрет`);
+      });
+    }
+
     console.log('— Самопроверка: испорченная страница обязана провалить проверку');
     await withSession(1.25, {}, async (page) => {
+      const spoiled = (label, tamper) => page.check(`порча: ${label}`, { tamper, expectFailure: true });
       await page.viewport(393, 852);
       await page.open();
-      await page.check('порча: корпус скрыт', { tamper: TAMPER_HIDE_BEZEL, expectFailure: true });
+      await spoiled('корпус скрыт', TAMPER_HIDE_BEZEL);
       await page.reload();
-      await page.check('порча: canvas залит фоном, масштаб ≥ 5', { tamper: TAMPER_BLANK_CANVAS, expectFailure: true });
+      await spoiled('canvas залит фоном, масштаб ≥ 5', TAMPER_BLANK_CANVAS);
+      await page.reload();
+      await spoiled('осталась одна верхняя граница рамки, масштаб ≥ 5', TAMPER_TOP_ROW_ONLY);
+      await page.reload();
+      await spoiled('стёрта одна точка кадра, масштаб ≥ 5', TAMPER_ERASE_ONE_DOT);
       await page.viewport(360, 740);
-      await page.check('порча: canvas залит фоном, масштаб < 5', { tamper: TAMPER_BLANK_CANVAS, expectFailure: true });
+      await page.reload();
+      await spoiled('canvas залит фоном, масштаб < 5', TAMPER_BLANK_CANVAS);
+      await page.reload();
+      await spoiled('осталась одна верхняя граница рамки, масштаб < 5', TAMPER_TOP_ROW_ONLY);
+      await page.reload();
+      await spoiled('стёрта одна точка кадра, масштаб < 5', TAMPER_ERASE_ONE_DOT);
       await page.viewport(393, 80);
+      await page.reload();
       await page.check('порча: экран виден там, где должен быть скрыт', { expectVisible: true, expectFailure: true });
+      await page.check('порча: «чернила» 2×2 на месте скрытого экрана', {
+        expectVisible: false, tamper: TAMPER_INK_IN_SLOT, expectFailure: true,
+      });
     });
   } finally {
-    rmSync(shotDir, { recursive: true, force: true });
+    await removeShots();
   }
 
   const failed = results.filter((r) => !r.ok).length;
