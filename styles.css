@@ -30,9 +30,14 @@ body {
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
+  /* Долгое нажатие в iOS не открывает меню «Скопировать/Поделиться». */
+  -webkit-touch-callout: none;
 }
 
 .device {
+  /* Жесты на всей игровой области — свайпы (src/input/swipe.js): браузер
+     не прокручивает, не масштабирует и не отменяет их. */
+  touch-action: none;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -78,4 +83,56 @@ body {
 
 .controls {
   flex: 0 0 38%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
+
+/* Крестовина 3×3: кнопки по краям креста, центр пуст. Квадрат по меньшей
+   стороне области управления. */
+.dpad {
+  --dpad-size: min(100%, 260px);
+  height: var(--dpad-size);
+  max-width: 100%;
+  aspect-ratio: 1;
+  display: grid;
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+  gap: 6px;
+}
+
+.dpad-button {
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: var(--bezel);
+  box-shadow:
+    inset 0 0 0 1px var(--bezel-edge),
+    0 4px 10px rgba(0, 0, 0, 0.4);
+  touch-action: none;
+  cursor: pointer;
+  position: relative;
+}
+
+.dpad-button:active {
+  background: var(--bezel-edge);
+  box-shadow: inset 0 0 0 1px var(--bezel-edge);
+}
+
+/* Стрелка — треугольник из рамок, указывает вверх; повороты ниже. */
+.dpad-button::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border: 9px solid transparent;
+  border-bottom: 12px solid #b3c38e;
+  border-top-width: 0;
+  transform: translate(-50%, -50%) rotate(var(--arrow-rotate, 0deg));
+}
+
+.dpad-up { grid-area: 1 / 2; }
+.dpad-left { grid-area: 2 / 1; --arrow-rotate: -90deg; }
+.dpad-right { grid-area: 2 / 3; --arrow-rotate: 90deg; }
+.dpad-down { grid-area: 3 / 2; --arrow-rotate: 180deg; }

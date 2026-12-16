@@ -1,0 +1,244 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { KEY_DIRECTIONS, keyToDirection, bindKeyboard } from '../src/input/keyboard.js';
+import { SWIPE_THRESHOLD, swipeDirection, bindSwipe } from '../src/input/swipe.js';
+import { bindDpad } from '../src/input/dpad.js';
+import { createGame, queueDirection, step, DIRECTIONS } from '../src/game/snake.js';
+
+/** Фейковая цель событий: хранит слушателей и вызывает их по emit(). */
+function fakeTarget(extra = {}) {
+  const listeners = new Map();
+  return {
+    ...extra,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    emit(type, props = {}) {
+      const event = {
+        type,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        ...props,
+      };
+      for (const fn of listeners.get(type) ?? []) fn(event);
+      return event;
+    },
+    listenerCount() {
+      return [...listeners.values()].reduce((n, set) => n + set.size, 0);
+    },
+  };
+}
+
+function collect() {
+  const got = [];
+  return { got, onDirection: (d) => got.push(d) };
+}
+
+describe('keyboard', () => {
+  test('стрелки, WASD и цифры дают все четыре направления', () => {
+    for (const [codes, direction] of [
+      [['ArrowUp', 'KeyW', 'Digit2', 'Numpad8'], 'up'],
+      [['ArrowDown', 'KeyS', 'Digit8', 'Numpad2'], 'down'],
+      [['ArrowLeft', 'KeyA', 'Digit4', 'Numpad4'], 'left'],
+      [['ArrowRight', 'KeyD', 'Digit6', 'Numpad6'], 'right'],
+    ]) {
+      for (const code of codes) assert.equal(keyToDirection({ code }), direction, code);
+    }
+    for (const direction of Object.values(KEY_DIRECTIONS)) assert.ok(Object.hasOwn(DIRECTIONS, direction));
+  });
+
+  test('чужие клавиши и сочетания с модификаторами игнорируются', () => {
+    assert.equal(keyToDirection({ code: 'KeyQ' }), null);
+    assert.equal(keyToDirection({ code: 'toString' }), null);
+    assert.equal(keyToDirection({ code: 'KeyW', ctrlKey: true }), null);
+    assert.equal(keyToDirection({ code: 'ArrowLeft', altKey: true }), null);
+    assert.equal(keyToDirection({ code: 'KeyA', metaKey: true }), null);
+  });
+
+  test('bindKeyboard: направление, preventDefault, автоповтор, отписка', () => {
+    const target = fakeTarget();
+    const { got, onDirection } = collect();
+    const unbind = bindKeyboard(target, onDirection);
+
+    const arrow = target.emit('keydown', { code: 'ArrowUp' });
+    assert.deepEqual(got, ['up']);
+    assert.equal(arrow.defaultPrevented, true, 'стрелка не прокручивает страницу');
+
+    const repeated = target.emit('keydown', { code: 'ArrowUp', repeat: true });
+    assert.equal(repeated.defaultPrevented, true);
+    assert.deepEqual(got, ['up'], 'автоповтор не дублирует');
+
+    const other = target.emit('keydown', { code: 'KeyQ' });
+    assert.equal(other.defaultPrevented, false, 'чужие клавиши не трогаем');
+
+    unbind();
+    assert.equal(target.listenerCount(), 0);
+    target.emit('keydown', { code: 'ArrowDown' });
+    assert.deepEqual(got, ['up']);
+  });
+});
+
+describe('swipeDirection', () => {
+  test('порог и преобладающая ось', () => {
+    const t = SWIPE_THRESHOLD;
+    assert.equal(swipeDirection(t - 1, 0), null);
+    assert.equal(swipeDirection(t, 0), 'right');
+    assert.equal(swipeDirection(-t, 5), 'left');
+    assert.equal(swipeDirection(3, t), 'down');
+    assert.equal(swipeDirection(-10, -t - 10), 'up');
+    assert.equal(swipeDirection(t, t), null, 'ровно по диагонали — неоднозначно');
+    assert.equal(swipeDirection(10, 0, 8), 'right', 'свой порог');
+  });
+});
+
+describe('bindSwipe', () => {
+  const pointer = (props) => ({ pointerId: 1, isPrimary: true, button: 0, clientX: 0, clientY: 0, ...props });
+
+  test('поворот сразу по прохождении порога, без отпускания пальца', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    surface.emit('pointerdown', pointer({ clientX: 100, clientY: 100 }));
+    surface.emit('pointermove', pointer({ clientX: 110, clientY: 102 }));
+    assert.deepEqual(got, []);
+    surface.emit('pointermove', pointer({ clientX: 100 + SWIPE_THRESHOLD, clientY: 103 }));
+    assert.deepEqual(got, ['right']);
+  });
+
+  test('один жест «вправо, затем вниз» — два поворота', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    surface.emit('pointerdown', pointer({ clientX: 0, clientY: 0 }));
+    surface.emit('pointermove', pointer({ clientX: 30, clientY: 0 }));
+    surface.emit('pointermove', pointer({ clientX: 32, clientY: 30 }));
+    surface.emit('pointerup', pointer({ clientX: 32, clientY: 30 }));
+    assert.deepEqual(got, ['right', 'down']);
+  });
+
+  test('после отпускания движения без нажатия не считаются', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    surface.emit('pointerdown', pointer({}));
+    surface.emit('pointerup', pointer({}));
+    surface.emit('pointermove', pointer({ clientX: 100 }));
+    assert.deepEqual(got, []);
+  });
+
+  test('pointercancel и потеря захвата завершают жест', () => {
+    for (const end of ['pointercancel', 'lostpointercapture']) {
+      const surface = fakeTarget();
+      const { got, onDirection } = collect();
+      bindSwipe(surface, onDirection);
+      surface.emit('pointerdown', pointer({}));
+      surface.emit(end, pointer({}));
+      surface.emit('pointermove', pointer({ clientX: 100 }));
+      assert.deepEqual(got, [], end);
+      // новый жест после этого работает
+      surface.emit('pointerdown', pointer({ pointerId: 2 }));
+      surface.emit('pointermove', pointer({ pointerId: 2, clientY: -100 }));
+      assert.deepEqual(got, ['up'], end);
+    }
+  });
+
+  test('второй палец не перехватывает жест', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    surface.emit('pointerdown', pointer({ pointerId: 1 }));
+    surface.emit('pointerdown', pointer({ pointerId: 2, isPrimary: false, clientX: 50 }));
+    surface.emit('pointermove', pointer({ pointerId: 2, clientX: 200 }));
+    assert.deepEqual(got, []);
+    surface.emit('pointermove', pointer({ pointerId: 1, clientX: -40 }));
+    assert.deepEqual(got, ['left']);
+  });
+
+  test('жест не начинается на кнопке крестовины и с правой кнопки мыши', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    const onButton = { closest: (selector) => (selector === 'button' ? {} : null) };
+    surface.emit('pointerdown', pointer({ target: onButton }));
+    surface.emit('pointermove', pointer({ clientX: 100 }));
+    surface.emit('pointerdown', pointer({ button: 2 }));
+    surface.emit('pointermove', pointer({ clientX: 100 }));
+    assert.deepEqual(got, []);
+  });
+
+  test('захват указателя; ошибка захвата не ломает жест; отписка', () => {
+    const captured = [];
+    const surface = fakeTarget({
+      setPointerCapture(id) {
+        captured.push(id);
+        throw new Error('InvalidPointerId');
+      },
+    });
+    const { got, onDirection } = collect();
+    const unbind = bindSwipe(surface, onDirection);
+    surface.emit('pointerdown', pointer({ pointerId: 7 }));
+    surface.emit('pointermove', pointer({ pointerId: 7, clientY: 40 }));
+    assert.deepEqual(captured, [7]);
+    assert.deepEqual(got, ['down']);
+    unbind();
+    assert.equal(surface.listenerCount(), 0);
+  });
+});
+
+describe('bindDpad', () => {
+  function button(direction, root) {
+    const el = { dataset: { direction } };
+    el.closest = (selector) => (selector === '[data-direction]' ? el : null);
+    root.children.add(el);
+    return el;
+  }
+
+  test('нажатие кнопки — направление сразу, без click', () => {
+    const root = fakeTarget({ children: new Set(), contains(el) { return this.children.has(el); } });
+    const { got, onDirection } = collect();
+    const unbind = bindDpad(root, onDirection);
+    for (const direction of ['up', 'left', 'down', 'right']) {
+      const event = root.emit('pointerdown', { button: 0, target: button(direction, root) });
+      assert.equal(event.defaultPrevented, true);
+    }
+    assert.deepEqual(got, ['up', 'left', 'down', 'right']);
+
+    // мимо кнопок, правой кнопкой мыши, чужая кнопка — ничего
+    root.emit('pointerdown', { button: 0, target: { closest: () => null } });
+    root.emit('pointerdown', { button: 2, target: button('up', root) });
+    const foreign = { dataset: { direction: 'up' } };
+    foreign.closest = () => foreign;
+    root.emit('pointerdown', { button: 0, target: foreign });
+    assert.deepEqual(got, ['up', 'left', 'down', 'right']);
+
+    assert.equal(root.emit('contextmenu').defaultPrevented, true);
+    unbind();
+    assert.equal(root.listenerCount(), 0);
+  });
+});
+
+describe('ввод + логика: буфер поворотов', () => {
+  test('два быстрых свайпа между тиками — U-образный поворот без разворота в себя', () => {
+    let state = createGame({ seed: 1, width: 20, height: 12 });
+    assert.equal(state.direction, 'right');
+    const surface = fakeTarget();
+    bindSwipe(surface, (d) => { state = queueDirection(state, d); });
+    const p = (x, y) => ({ pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y });
+    // вниз, затем влево — за один тик
+    surface.emit('pointerdown', p(0, 0));
+    surface.emit('pointermove', p(0, 30));
+    surface.emit('pointermove', p(-30, 32));
+    const head = state.snake[0];
+    state = step(state);
+    assert.equal(state.direction, 'down');
+    assert.deepEqual(state.snake[0], { x: head.x, y: head.y + 1 });
+    state = step(state);
+    assert.equal(state.direction, 'left');
+    assert.equal(state.status, 'playing');
+  });
+});
