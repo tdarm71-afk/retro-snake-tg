@@ -227,7 +227,7 @@ async function launch(dpr) {
 // Состояние страницы. Сначала (синхронно, до любых await) выполняется
 // tamper — порча страницы для самопроверки — и снимается содержимое
 // буфера. Затем оно сравнивается с эталоном: кадр начального состояния
-// замороженного демо, собранный теми же чистыми функциями (они покрыты
+// замороженной игры, собранный теми же чистыми функциями (они покрыты
 // юнит-тестами), с геометрией точек из getDotMetrics. Пиксель эталона —
 // «чернила», если он внутри точки включённого пикселя кадра; всё
 // остальное (фон, «призраки», тени, поля буфера) — не «чернила».
@@ -426,6 +426,27 @@ async function run() {
     if (freeze) await send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_GAME });
     if (fallback) await send('Page.addScriptToEvaluateOnNewDocument', { source: NO_DEVICE_BOX });
 
+    async function loadGame(method, params) {
+      const { result: previousPage } = await send('Runtime.evaluate', { expression: 'performance.timeOrigin' });
+      await send(method, params);
+      // CDP может подтвердить перезагрузку, пока Runtime ещё видит прежний документ.
+      const ready = `performance.timeOrigin !== ${previousPage.value} && ${READY}`;
+      for (let i = 0; i < 50; i += 1) {
+        const { result } = await send('Runtime.evaluate', { expression: ready });
+        if (result.value === true) {
+          const started = await send('Runtime.evaluate', { expression: `(() => {
+            document.getElementById('start-game').click();
+            return document.getElementById('menu-panel').hidden;
+          })()` });
+          if (started.result.value !== true) throw new Error('игра не запустилась из меню');
+          await sleep(SETTLE_MS);
+          return;
+        }
+        await sleep(100);
+      }
+      throw new Error('LCD-экран не готов после загрузки страницы');
+    }
+
     const api = {
       async viewport(width, height, emulatedDpr = 0) {
         await send('Emulation.setDeviceMetricsOverride', {
@@ -447,29 +468,10 @@ async function run() {
         return true;
       },
       async open() {
-        await send('Page.navigate', { url });
-        await api.waitReady();
-        await api.startGame();
+        await loadGame('Page.navigate', { url });
       },
       async reload() {
-        await send('Page.reload', { ignoreCache: true });
-        await api.waitReady();
-        await api.startGame();
-      },
-      async startGame() {
-        await send('Runtime.evaluate', { expression: 'document.getElementById("start-game").click()' });
-      },
-      /**
-       * Ждёт, пока страница загрузится и экран будет подогнан (или скрыт).
-       * Не дождались за 5 с — не падаем: check() отметит неподогнанный буфер.
-       */
-      async waitReady() {
-        for (let i = 0; i < 50; i += 1) {
-          const { result } = await send('Runtime.evaluate', { expression: READY });
-          if (result.value === true) break;
-          await sleep(100);
-        }
-        await sleep(SETTLE_MS);
+        await loadGame('Page.reload', { ignoreCache: true });
       },
       async state(tamper) {
         const { result } = await send('Runtime.evaluate', { expression: probe(tamper), awaitPromise: true });
