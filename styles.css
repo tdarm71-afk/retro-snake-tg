@@ -3,6 +3,14 @@
   --bezel: #2d3530;
   --bezel-edge: #3a443e;
   --bezel-padding: 10px;
+  --control-ink: #b3c38e;
+}
+
+:root[data-telegram-theme="light"] {
+  --body-bg: #e2e8d6;
+  --bezel: #4a5743;
+  --bezel-edge: #657159;
+  color-scheme: light;
 }
 
 *,
@@ -196,7 +204,7 @@ body {
   left: 50%;
   top: 50%;
   border: 9px solid transparent;
-  border-bottom: 12px solid #b3c38e;
+  border-bottom: 12px solid var(--control-ink);
   border-top-width: 0;
   transform: translate(-50%, -50%) rotate(var(--arrow-rotate, 0deg));
 }
@@ -209,7 +217,7 @@ body {
   width: 12px;
   height: 15px;
   margin: auto;
-  border-inline: 4px solid #b3c38e;
+  border-inline: 4px solid var(--control-ink);
 }
 
 .dpad-up { grid-area: 1 / 2; }
