@@ -16,13 +16,25 @@ export function bindDpad(root, onDirection) {
     event.preventDefault();
     onDirection(button.dataset.direction);
   };
+  // Кнопка, нажатая с клавиатуры (Tab → Enter/пробел), даёт только click,
+  // без pointerdown. У такого click detail === 0; у click после касания
+  // или мыши detail ≥ 1 — его уже обработал pointerdown.
+  const onClick = (event) => {
+    if (event.detail !== 0) return;
+    const button = event.target?.closest?.('[data-direction]');
+    if (!button || !root.contains(button)) return;
+    onDirection(button.dataset.direction);
+  };
   // Долгое нажатие не должно открывать контекстное меню.
   const onContextMenu = (event) => event.preventDefault();
 
-  root.addEventListener('pointerdown', onPointerDown);
-  root.addEventListener('contextmenu', onContextMenu);
+  const listeners = [
+    ['pointerdown', onPointerDown],
+    ['click', onClick],
+    ['contextmenu', onContextMenu],
+  ];
+  for (const [type, listener] of listeners) root.addEventListener(type, listener);
   return () => {
-    root.removeEventListener('pointerdown', onPointerDown);
-    root.removeEventListener('contextmenu', onContextMenu);
+    for (const [type, listener] of listeners) root.removeEventListener(type, listener);
   };
 }

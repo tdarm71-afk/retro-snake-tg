@@ -121,6 +121,59 @@ describe('bindSwipe', () => {
     assert.deepEqual(got, ['right', 'down']);
   });
 
+  /** Проводит жест по точкам (шаг ~1 px между заданными вершинами). */
+  function drag(surface, points) {
+    const [first, ...rest] = points;
+    surface.emit('pointerdown', pointer({ clientX: first[0], clientY: first[1] }));
+    let [px, py] = first;
+    for (const [x, y] of rest) {
+      const steps = Math.max(1, Math.ceil(Math.hypot(x - px, y - py)));
+      for (let i = 1; i <= steps; i += 1) {
+        surface.emit('pointermove', pointer({
+          clientX: px + ((x - px) * i) / steps,
+          clientY: py + ((y - py) * i) / steps,
+        }));
+      }
+      [px, py] = [x, y];
+    }
+    surface.emit('pointerup', pointer({ clientX: px, clientY: py }));
+  }
+
+  test('короткий L-жест со скруглённым углом: 55 вниз, затем 31 вправо — два поворота (ревью)', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    // вниз со слабым сносом, скруглённый угол, вправо
+    drag(surface, [[0, 0], [2, 40], [4, 50], [8, 54], [14, 55], [35, 55]]);
+    assert.deepEqual(got, ['down', 'right']);
+  });
+
+  test('длинный свайп по дуге большим пальцем — без ложного поворота', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    // 240 px вниз с плавным сносом вправо на 60 px (дуга)
+    const arc = Array.from({ length: 25 }, (_, i) => [60 * (i / 24) ** 2, i * 10]);
+    drag(surface, arc);
+    assert.deepEqual(got, ['down']);
+  });
+
+  test('длинный прямой свайп даёт одно направление', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    drag(surface, [[0, 0], [-300, 4]]);
+    assert.deepEqual(got, ['left']);
+  });
+
+  test('«лесенка» одним жестом: вниз, вправо, вниз', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    drag(surface, [[0, 0], [0, 40], [40, 40], [40, 80]]);
+    assert.deepEqual(got, ['down', 'right', 'down']);
+  });
+
   test('после отпускания движения без нажатия не считаются', () => {
     const surface = fakeTarget();
     const { got, onDirection } = collect();
@@ -217,6 +270,15 @@ describe('bindDpad', () => {
     assert.deepEqual(got, ['up', 'left', 'down', 'right']);
 
     assert.equal(root.emit('contextmenu').defaultPrevented, true);
+
+    // Tab → Enter/пробел: только click с detail 0 (ревью)
+    root.emit('click', { detail: 0, target: button('down', root) });
+    assert.deepEqual(got, ['up', 'left', 'down', 'right', 'down']);
+    // click после касания или мыши (detail ≥ 1) уже обработан pointerdown
+    root.emit('click', { detail: 1, target: button('up', root) });
+    root.emit('click', { detail: 0, target: { closest: () => null } });
+    assert.deepEqual(got, ['up', 'left', 'down', 'right', 'down']);
+
     unbind();
     assert.equal(root.listenerCount(), 0);
   });
