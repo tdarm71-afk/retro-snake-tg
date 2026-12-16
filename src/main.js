@@ -29,13 +29,12 @@ let state = createGame({ seed: randomSeed(), ...GAME_OPTIONS });
 /** Игрок взял управление — автопилот молчит до следующей игры. */
 let manual = false;
 
-/** @returns {boolean} принят ли поворот (свайп повторит непринятый) */
+/** @returns {boolean} совпадает ли команда с последним запланированным направлением */
 function onDirection(direction) {
   manual = true;
-  const next = queueDirection(state, direction);
-  const accepted = next !== state;
-  state = next;
-  return accepted;
+  state = queueDirection(state, direction);
+  const plannedDirection = state.directionQueue.at(-1) ?? state.direction;
+  return state.status === STATUS.PLAYING && direction === plannedDirection;
 }
 
 bindKeyboard(window, onDirection);

@@ -228,6 +228,12 @@ describe('bindSwipe', () => {
     return got;
   }
 
+  test('быстрый прямой свайп с наклоном даёт только поворот вниз', () => {
+    assert.deepEqual(track([[20, 40], [25, 50]]), ['down']);
+    assert.deepEqual(track([[21, 63], [25, 75]]), ['down']);
+    assert.deepEqual(track([[23, 69], [24, 69]]), ['down'], 'дрожание в конце свайпа');
+  });
+
   test('дуга большим пальцем, в конце вбок чуть больше, чем вниз, — без лишнего поворота', () => {
     for (const maxDeg of [50, 55, 60]) {
       const points = bend(maxDeg, 90);

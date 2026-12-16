@@ -39,14 +39,13 @@ export function swipeDirection(dx, dy, threshold = SWIPE_THRESHOLD) {
  * Направление определяется по последнему участку пути длиной в порог, а не
  * по смещению от начала жеста: так боковой снос длинного свайпа по дуге не
  * копится в ложный поворот. После поворота отсчёт идёт от «угла» —
- * проекции текущей точки на ось этого поворота, — поэтому движение вбок,
- * случившееся до того, как поворот был распознан (быстрый жест, редкие
- * события), не теряется.
+ * проекции текущей точки на ось этого поворота. Смещение до угла можно
+ * засчитать после того, как реальные точки подтвердят смену направления.
  *
  * @param {object} options
  * @param {(direction: string) => boolean | void} options.onDirection
- *   возвращает false, если команда не принята (например, очередь поворотов
- *   заполнена) — тогда жест повторит её, пока палец движется в ту сторону
+ *   возвращает false, если направление ещё не действует и не попало
+ *   в очередь — тогда жест повторит команду при продолжении движения
  * @param {number} [options.threshold]
  */
 export function createSwipeTracker({ onDirection, threshold = SWIPE_THRESHOLD }) {
@@ -56,8 +55,8 @@ export function createSwipeTracker({ onDirection, threshold = SWIPE_THRESHOLD })
   let lastDirection = null;
 
   /** Направление участка с учётом запаса при смене оси. */
-  function classify(dx, dy) {
-    const direction = swipeDirection(dx, dy, threshold);
+  function classify(dx, dy, distance = threshold) {
+    const direction = swipeDirection(dx, dy, distance);
     if (!direction || !lastDirection || AXIS[direction] === AXIS[lastDirection]) return direction;
     const ax = Math.abs(dx);
     const ay = Math.abs(dy);
@@ -88,12 +87,18 @@ export function createSwipeTracker({ onDirection, threshold = SWIPE_THRESHOLD })
       const origin = path[0];
       const direction = classify(x - origin.x, y - origin.y);
       if (!direction || direction === lastDirection) return;
+      if (origin.projected) {
+        // Проекция дополняет расстояние. Для подтверждения угла нужно
+        // пройти по новой оси хотя бы половину порога от реальной точки.
+        const firstPoint = path[1];
+        if (classify(x - firstPoint.x, y - firstPoint.y, threshold / 2) !== direction) return;
+      }
       // Не принята — точки остаются, и следующее движение повторит попытку.
       if (onDirection(direction) === false) return;
 
       lastDirection = direction;
       const corner = AXIS[direction] === 'y' ? { x: origin.x, y } : { x, y: origin.y };
-      path = [corner, { x, y }];
+      path = [{ ...corner, projected: true }, { x, y }];
     },
 
     end() {
