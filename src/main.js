@@ -1,10 +1,14 @@
-// Точка входа. На шаге 2 здесь — ВРЕМЕННЫЙ демо-режим для проверки
-// отрисовки: змейка сама ползёт к еде. Настоящий игровой цикл с
-// фиксированным шагом, управлением и экранами появится на шагах 3–4.
+// Точка входа. До шага 4 здесь — ВРЕМЕННЫЙ демо-режим: змейка сама ползёт
+// к еде, пока игрок ничего не нажал; с первого нажатия (клавиша, свайп,
+// крестовина) управляет игрок. После Game Over — снова автопилот.
+// Настоящий игровой цикл с фиксированным шагом и экранами — на шаге 4.
 
 import { createGame, queueDirection, step, getTickMs, DIRECTIONS, STATUS } from './game/snake.js';
 import { composeFrame, getLayout } from './render/frame.js';
 import { createScreen } from './render/screen.js';
+import { bindKeyboard } from './input/keyboard.js';
+import { bindSwipe } from './input/swipe.js';
+import { bindDpad } from './input/dpad.js';
 
 const GAME_OPTIONS = { width: 20, height: 12, speedLevel: 5 };
 const RESTART_DELAY_MS = 1200;
@@ -22,6 +26,20 @@ function randomSeed() {
 }
 
 let state = createGame({ seed: randomSeed(), ...GAME_OPTIONS });
+/** Игрок взял управление — автопилот молчит до следующей игры. */
+let manual = false;
+
+/** @returns {boolean} совпадает ли команда с последним запланированным направлением */
+function onDirection(direction) {
+  manual = true;
+  state = queueDirection(state, direction);
+  const plannedDirection = state.directionQueue.at(-1) ?? state.direction;
+  return state.status === STATUS.PLAYING && direction === plannedDirection;
+}
+
+bindKeyboard(window, onDirection);
+bindSwipe(document.querySelector('.device'), onDirection);
+bindDpad(document.getElementById('dpad'), onDirection);
 
 function render() {
   lcdScreen.draw(composeFrame(state));
@@ -47,11 +65,12 @@ function autopilot(current) {
 
 function demoTick() {
   if (state.status !== STATUS.PLAYING) return;
-  state = step(autopilot(state));
+  state = step(manual ? state : autopilot(state));
   render();
   if (state.status !== STATUS.PLAYING) {
     setTimeout(() => {
       state = createGame({ seed: randomSeed(), ...GAME_OPTIONS });
+      manual = false;
       render();
     }, RESTART_DELAY_MS);
   }

@@ -14,8 +14,14 @@
         <canvas id="lcd" aria-label="Игровой экран"></canvas>
       </div>
     </div>
-    <!-- Управление появится на шаге 3 -->
-    <div class="controls" id="controls"></div>
+    <div class="controls">
+      <div class="dpad" id="dpad">
+        <button type="button" class="dpad-button dpad-up" data-direction="up" aria-label="Вверх"></button>
+        <button type="button" class="dpad-button dpad-left" data-direction="left" aria-label="Влево"></button>
+        <button type="button" class="dpad-button dpad-right" data-direction="right" aria-label="Вправо"></button>
+        <button type="button" class="dpad-button dpad-down" data-direction="down" aria-label="Вниз"></button>
+      </div>
+    </div>
   </main>
   <script type="module" src="src/main.js"></script>
 </body>
