@@ -1,6 +1,6 @@
 // Свайпы → направление. Поворот срабатывает, как только палец прошёл
-// порог, не дожидаясь отпускания, так что одним жестом «вправо, затем
-// вниз» можно сделать два поворота подряд. Работает через Pointer Events
+// порог, не дожидаясь отпускания, так что одним жестом «вниз, затем
+// вправо» можно сделать два поворота подряд. Работает через Pointer Events
 // (палец, перо, мышь).
 //
 // Чтобы браузер не забирал жест под прокрутку или масштаб, у поверхности
@@ -8,6 +8,15 @@
 
 /** Порог свайпа в CSS-пикселях. */
 export const SWIPE_THRESHOLD = 24;
+
+/**
+ * Во сколько раз движение по новой оси должно превышать движение по
+ * старой, чтобы жест сменил ось. Настоящий угол даёт почти чистое движение
+ * вбок, а плавная дуга большим пальцем — примерно поровну по обеим осям.
+ */
+export const TURN_RATIO = 2;
+
+const AXIS = Object.freeze({ up: 'y', down: 'y', left: 'x', right: 'x' });
 
 /**
  * Направление смещения по преобладающей оси.
@@ -25,8 +34,77 @@ export function swipeDirection(dx, dy, threshold = SWIPE_THRESHOLD) {
 }
 
 /**
+ * Распознаватель жеста по точкам пути. Чистый, без DOM.
+ *
+ * Направление определяется по последнему участку пути длиной в порог, а не
+ * по смещению от начала жеста: так боковой снос длинного свайпа по дуге не
+ * копится в ложный поворот. После поворота отсчёт идёт от «угла» —
+ * проекции текущей точки на ось этого поворота, — поэтому движение вбок,
+ * случившееся до того, как поворот был распознан (быстрый жест, редкие
+ * события), не теряется.
+ *
+ * @param {object} options
+ * @param {(direction: string) => boolean | void} options.onDirection
+ *   возвращает false, если команда не принята (например, очередь поворотов
+ *   заполнена) — тогда жест повторит её, пока палец движется в ту сторону
+ * @param {number} [options.threshold]
+ */
+export function createSwipeTracker({ onDirection, threshold = SWIPE_THRESHOLD }) {
+  /** Точки пути с последнего поворота (первая может быть «углом»). */
+  let path = [];
+  /** Последнее принятое в этом жесте направление — повтор не выдаём. */
+  let lastDirection = null;
+
+  /** Направление участка с учётом запаса при смене оси. */
+  function classify(dx, dy) {
+    const direction = swipeDirection(dx, dy, threshold);
+    if (!direction || !lastDirection || AXIS[direction] === AXIS[lastDirection]) return direction;
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    return Math.max(ax, ay) >= TURN_RATIO * Math.min(ax, ay) ? direction : null;
+  }
+
+  return {
+    start(x, y) {
+      path = [{ x, y }];
+      lastDirection = null;
+    },
+
+    move(x, y) {
+      if (path.length === 0) return;
+      path.push({ x, y });
+
+      // Самая поздняя точка, от которой до текущей не меньше порога.
+      let start = -1;
+      for (let i = path.length - 2; i >= 0; i -= 1) {
+        if (Math.max(Math.abs(x - path[i].x), Math.abs(y - path[i].y)) >= threshold) {
+          start = i;
+          break;
+        }
+      }
+      if (start < 0) return;
+      // Более ранние точки уже никогда не понадобятся.
+      path = path.slice(start);
+      const origin = path[0];
+      const direction = classify(x - origin.x, y - origin.y);
+      if (!direction || direction === lastDirection) return;
+      // Не принята — точки остаются, и следующее движение повторит попытку.
+      if (onDirection(direction) === false) return;
+
+      lastDirection = direction;
+      const corner = AXIS[direction] === 'y' ? { x: origin.x, y } : { x, y: origin.y };
+      path = [corner, { x, y }];
+    },
+
+    end() {
+      path = [];
+    },
+  };
+}
+
+/**
  * @param {HTMLElement} surface поверхность для жестов
- * @param {(direction: string) => void} onDirection
+ * @param {(direction: string) => boolean | void} onDirection см. createSwipeTracker
  * @param {object} [options]
  * @param {number} [options.threshold]
  * @param {string} [options.exclude] селектор элементов, на которых жест не
@@ -34,26 +112,15 @@ export function swipeDirection(dx, dy, threshold = SWIPE_THRESHOLD) {
  * @returns {() => void} отписка
  */
 export function bindSwipe(surface, onDirection, { threshold = SWIPE_THRESHOLD, exclude = 'button' } = {}) {
+  const tracker = createSwipeTracker({ onDirection, threshold });
   /** Палец, который ведёт жест; второй палец игнорируется. */
   let pointerId = null;
-  /**
-   * Точки пути с последнего поворота. Направление определяется по
-   * последнему участку пути длиной в порог, а не по смещению от начала:
-   *  - в скруглённом углу L-жеста движение вбок не теряется (последний
-   *    участок уже идёт вбок);
-   *  - при длинном свайпе по дуге (большой палец) боковой снос не
-   *    накапливается в ложный поворот (последний участок идёт прямо).
-   */
-  let path = [];
-  /** Последнее выданное в этом жесте направление — повтор не выдаём. */
-  let lastDirection = null;
 
   const onPointerDown = (event) => {
     if (pointerId !== null || !event.isPrimary || event.button !== 0) return;
     if (exclude && event.target?.closest?.(exclude)) return;
     pointerId = event.pointerId;
-    path = [{ x: event.clientX, y: event.clientY }];
-    lastDirection = null;
+    tracker.start(event.clientX, event.clientY);
     // Захват: движения приходят, даже если палец ушёл за край поверхности.
     try {
       surface.setPointerCapture?.(pointerId);
@@ -64,34 +131,17 @@ export function bindSwipe(surface, onDirection, { threshold = SWIPE_THRESHOLD, e
 
   const onPointerMove = (event) => {
     if (event.pointerId !== pointerId) return;
-    const x = event.clientX;
-    const y = event.clientY;
-    path.push({ x, y });
-
-    // Самая поздняя точка, от которой до текущей не меньше порога.
-    let start = -1;
-    for (let i = path.length - 2; i >= 0; i -= 1) {
-      if (Math.max(Math.abs(x - path[i].x), Math.abs(y - path[i].y)) >= threshold) {
-        start = i;
-        break;
-      }
-    }
-    if (start < 0) return;
-    const direction = swipeDirection(x - path[start].x, y - path[start].y, threshold);
-    // Более ранние точки уже никогда не понадобятся.
-    path = path.slice(start);
-    if (!direction || direction === lastDirection) return;
-    lastDirection = direction;
-    // Следующий поворот — только после нового участка длиной в порог.
-    path = [{ x, y }];
-    onDirection(direction);
+    // Браузер склеивает быстрые движения в одно событие; промежуточные
+    // точки (где они есть) точнее передают форму жеста.
+    const coalesced = event.getCoalescedEvents?.() ?? [];
+    const points = coalesced.length > 0 ? coalesced : [event];
+    for (const point of points) tracker.move(point.clientX, point.clientY);
   };
 
   const onPointerEnd = (event) => {
-    if (event.pointerId === pointerId) {
-      pointerId = null;
-      path = [];
-    }
+    if (event.pointerId !== pointerId) return;
+    pointerId = null;
+    tracker.end();
   };
 
   const listeners = [
@@ -105,6 +155,6 @@ export function bindSwipe(surface, onDirection, { threshold = SWIPE_THRESHOLD, e
   return () => {
     for (const [type, listener] of listeners) surface.removeEventListener(type, listener);
     pointerId = null;
-    path = [];
+    tracker.end();
   };
 }

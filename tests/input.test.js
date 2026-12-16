@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { KEY_DIRECTIONS, keyToDirection, bindKeyboard } from '../src/input/keyboard.js';
-import { SWIPE_THRESHOLD, swipeDirection, bindSwipe } from '../src/input/swipe.js';
+import { SWIPE_THRESHOLD, swipeDirection, createSwipeTracker, bindSwipe } from '../src/input/swipe.js';
 import { bindDpad } from '../src/input/dpad.js';
 import { createGame, queueDirection, step, DIRECTIONS } from '../src/game/snake.js';
 
@@ -174,6 +174,98 @@ describe('bindSwipe', () => {
     assert.deepEqual(got, ['down', 'right', 'down']);
   });
 
+  test('быстрый L-жест с редкими событиями: первое событие за порогом уже на углу (ревью, раунд 2)', () => {
+    for (const points of [
+      [[0, 0], [11, 55], [31, 55]],
+      [[0, 0], [0, 20], [11, 55], [31, 55]],
+      [[0, 0], [1, 30], [12, 55], [42, 56]],
+    ]) {
+      const { got, onDirection } = collect();
+      const tracker = createSwipeTracker({ onDirection });
+      const [[x0, y0], ...rest] = points;
+      tracker.start(x0, y0);
+      for (const [x, y] of rest) tracker.move(x, y);
+      assert.deepEqual(got, ['down', 'right'], JSON.stringify(points));
+    }
+  });
+
+  test('плавная дуга 76 вниз и 42 вправо — только поворот вниз (ревью, раунд 2)', () => {
+    // x = 42·t², y = 76·t: в конце дуги движение вбок чуть больше, чем вниз
+    for (const samples of [8, 20, 76, 200]) {
+      const { got, onDirection } = collect();
+      const tracker = createSwipeTracker({ onDirection });
+      tracker.start(0, 0);
+      for (let i = 1; i <= samples; i += 1) {
+        const t = i / samples;
+        tracker.move(42 * t * t, 76 * t);
+      }
+      assert.deepEqual(got, ['down'], `${samples} точек`);
+    }
+  });
+
+  /**
+   * Жест вниз, плавно заворачивающий вправо: угол от вертикали растёт от 0
+   * до maxDeg на участке длиной length, затем tail пикселей по прямой.
+   */
+  function bend(maxDeg, length, tail = 0) {
+    const points = [];
+    let x = 0;
+    let y = 0;
+    for (let s = 1; s <= length + tail; s += 1) {
+      const angle = (Math.min(s / length, 1) * maxDeg * Math.PI) / 180;
+      x += Math.sin(angle);
+      y += Math.cos(angle);
+      points.push([x, y]);
+    }
+    return points;
+  }
+
+  function track(points) {
+    const { got, onDirection } = collect();
+    const tracker = createSwipeTracker({ onDirection });
+    tracker.start(0, 0);
+    for (const [x, y] of points) tracker.move(x, y);
+    return got;
+  }
+
+  test('дуга большим пальцем, в конце вбок чуть больше, чем вниз, — без лишнего поворота', () => {
+    for (const maxDeg of [50, 55, 60]) {
+      const points = bend(maxDeg, 90);
+      const [x, y] = points.at(-1);
+      assert.deepEqual(track(points), ['down'], `дуга до ${maxDeg}°, итог ${x.toFixed(0)}→ ${y.toFixed(0)}↓`);
+    }
+  });
+
+  /** Вниз на down, четверть окружности радиуса radius, вправо на right. */
+  function corner(down, radius, right) {
+    const points = [];
+    for (let y = 1; y <= down; y += 1) points.push([0, y]);
+    const steps = Math.max(1, Math.round((Math.PI * radius) / 2));
+    for (let i = 1; i <= steps; i += 1) {
+      const a = ((i / steps) * Math.PI) / 2;
+      points.push([radius * (1 - Math.cos(a)), down + radius * Math.sin(a)]);
+    }
+    for (let x = 1; x <= right; x += 1) points.push([radius + x, down + radius]);
+    return points;
+  }
+
+  test('скруглённый угол на 90° — оба поворота', () => {
+    for (const [down, radius, right] of [[45, 10, 25], [30, 20, 20], [25, 30, 10], [40, 15, 26]]) {
+      assert.deepEqual(track(corner(down, radius, right)), ['down', 'right'], `${down}↓ r${radius} ${right}→`);
+    }
+  });
+
+  test('промежуточные точки getCoalescedEvents учитываются', () => {
+    const surface = fakeTarget();
+    const { got, onDirection } = collect();
+    bindSwipe(surface, onDirection);
+    surface.emit('pointerdown', pointer({}));
+    // одно событие, внутри — весь L-жест
+    const corner = [[0, 20], [0, 40], [0, 55], [15, 55], [31, 55]].map(([clientX, clientY]) => ({ clientX, clientY }));
+    surface.emit('pointermove', pointer({ clientX: 31, clientY: 55, getCoalescedEvents: () => corner }));
+    assert.deepEqual(got, ['down', 'right']);
+  });
+
   test('после отпускания движения без нажатия не считаются', () => {
     const surface = fakeTarget();
     const { got, onDirection } = collect();
@@ -302,5 +394,28 @@ describe('ввод + логика: буфер поворотов', () => {
     state = step(state);
     assert.equal(state.direction, 'left');
     assert.equal(state.status, 'playing');
+  });
+
+  test('поворот, отклонённый полной очередью, повторяется, пока палец движется (ревью, раунд 2)', () => {
+    let state = createGame({ seed: 1, width: 20, height: 12 });
+    const onDirection = (d) => {
+      const next = queueDirection(state, d);
+      const accepted = next !== state;
+      state = next;
+      return accepted;
+    };
+    const surface = fakeTarget();
+    bindSwipe(surface, onDirection);
+    const p = (x, y) => ({ pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y });
+    // вниз, вправо, вниз — между двумя тиками; очередь вмещает два поворота
+    surface.emit('pointerdown', p(0, 0));
+    surface.emit('pointermove', p(0, 30));
+    surface.emit('pointermove', p(30, 30));
+    surface.emit('pointermove', p(30, 60));
+    assert.deepEqual(state.directionQueue, ['down', 'right']);
+    state = step(state);
+    // палец продолжает вниз — непринятый поворот выдаётся снова
+    surface.emit('pointermove', p(30, 64));
+    assert.deepEqual(state.directionQueue, ['right', 'down']);
   });
 });
