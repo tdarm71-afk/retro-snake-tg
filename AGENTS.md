@@ -35,11 +35,14 @@ Telegram Mini App: классическая «змейка» в ретро-ст�
 - Локальный сервер: `python -m http.server 8000` (из корня репозитория),
   затем открыть http://localhost:8000. Через `file://` ES-модули не грузятся.
 - Проверка LCD в настоящем браузере (Edge/Chrome, нужен запущенный
-  локальный сервер): `node tools/lcd-check.mjs [--url http://127.0.0.1:8000/]`.
+  локальный сервер): `node tools/lcd-check.mjs [--url http://127.0.0.1:8000/]`
+  (~7 мин, 52 проверки; `--smoke` — одна проверка за ~10 с).
   Сценарии: dpr 1–3, сжатие/восстановление окна, смена одного dpr, малая
-  область, запасной путь без device-pixel-content-box. Внутри использует
-  `python tools/measure_dots.py shot.png` (ровность точек по скриншоту).
-  Запускать при любых изменениях в `src/render/lcd.js`, `screen.js`, `styles.css`.
+  и дробная область, запасной путь без device-pixel-content-box, плюс
+  самопроверка (испорченная страница обязана провалить проверку). Внутри
+  использует `python tools/measure_dots.py shot.png` (ровность точек по
+  скриншоту). Запускать при любых изменениях в `src/render/lcd.js`,
+  `screen.js`, `styles.css`.
 
 ## Code style
 

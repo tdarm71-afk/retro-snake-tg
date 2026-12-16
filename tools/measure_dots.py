@@ -3,6 +3,7 @@
 
 Использование:
     python tools/measure_dots.py screenshot.png
+    python tools/measure_dots.py --ink screenshot.png   # только счётчик «чернил»
 
 Скриншот можно снять headless-браузером на Chromium, например:
     msedge --headless=new --force-device-scale-factor=2.625 \
@@ -81,7 +82,18 @@ def runs(row):
 
 
 def main():
-    _, _, rows = read_png(sys.argv[1])
+    args = sys.argv[1:]
+    ink_only = '--ink' in args
+    args = [a for a in args if a != '--ink']
+    if len(args) != 1:
+        print('использование: python tools/measure_dots.py [--ink] screenshot.png')
+        sys.exit(64)
+    _, _, rows = read_png(args[0])
+    if ink_only:
+        # Только посчитать пиксели «чернил» — для мелких масштабов, где точки
+        # без зазора и сетку не измерить.
+        print(f'ЧЕРНИЛ: {sum(is_ink(px) for row in rows for px in row)}')
+        return
     # Шаг сетки берём по самой «плотной» строке (граница рамки).
     counts = [len(runs(r)) for r in rows]
     border = runs(rows[counts.index(max(counts))])

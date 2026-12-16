@@ -452,9 +452,13 @@ describe('lcd: createLcdRenderer на фейковом canvas', () => {
   }
 
   /**
-   * ResizeObserver, который ведёт себя как браузерный: сообщает размер при
-   * первом наблюдении после observe() и дальше — только когда размер
-   * изменился относительно прошлого отчёта. «Раскладка» — вызов flush().
+   * ResizeObserver, который ведёт себя как браузерный (проверено в Edge):
+   *  - сообщает размер при первом наблюдении и дальше — только когда размер
+   *    изменился относительно прошлого отчёта;
+   *  - повторный observe() той же цели с теми же опциями — без эффекта,
+   *    прошлый отчёт сохраняется (нового уведомления не будет);
+   *  - после unobserve() прошлый отчёт забывается.
+   * «Раскладка» — вызов flush().
    */
   function fakeResizeObserver({ supported = true } = {}) {
     const instances = [];
@@ -472,13 +476,17 @@ describe('lcd: createLcdRenderer на фейковом canvas', () => {
 
       observe(target, options) {
         if (!supported) throw new RangeError('unsupported box');
+        this.observeCalls += 1;
+        if (this.observing && this.options?.box === options?.box) return; // как в Edge
         this.options = options;
         this.observing = true;
         this.lastReported = null; // первичное наблюдение
-        this.observeCalls += 1;
       }
 
-      unobserve() { this.observing = false; }
+      unobserve() {
+        this.observing = false;
+        this.lastReported = null;
+      }
 
       disconnect() { this.observing = false; this.disconnected = true; }
 
@@ -702,7 +710,15 @@ describe('screen: связка рендерера с раскладкой', () =
         return query;
       },
     };
-    const slot = { clientWidth: slotWidth, clientHeight: slotHeight };
+    // Дробный размер, как у getBoundingClientRect; clientWidth/Height
+    // нарочно округлены — screen.js не должен ими пользоваться.
+    const slot = {
+      width: slotWidth,
+      height: slotHeight,
+      get clientWidth() { return Math.round(this.width); },
+      get clientHeight() { return Math.round(this.height); },
+      getBoundingClientRect() { return { width: this.width, height: this.height }; },
+    };
     const bezel = { hidden: false };
     const slotObservers = [];
     class SlotObserver {
@@ -764,12 +780,12 @@ describe('screen: связка рендерера с раскладкой', () =
   test('кадр не помещается — корпус скрыт; область выросла — показан снова', () => {
     const env = fakeEnv({ slotWidth: 120, slotHeight: 100 });
     const screen = makeScreen(env);
-    env.slot.clientHeight = 22; // после padding остаётся 2 px < 3
+    env.slot.height = 22; // после padding остаётся 2 px < 3
     env.slotObservers[0].callback();
     assert.equal(screen.scale, 0);
     assert.equal(env.bezel.hidden, true);
 
-    env.slot.clientHeight = 100;
+    env.slot.height = 100;
     env.slotObservers[0].callback();
     assert.equal(env.bezel.hidden, false);
     assert.ok(screen.scale > 0);
@@ -794,7 +810,7 @@ describe('screen: связка рендерера с раскладкой', () =
     for (const fn of [...env.queries.at(-1).fns]) fn();
     assert.equal(screen.scale, scale1 * 2);
 
-    env.slot.clientWidth = 60;
+    env.slot.width = 60;
     env.listeners.get('resize')();
     assert.ok(screen.scale < scale1 * 2);
   });
@@ -804,10 +820,46 @@ describe('screen: связка рендерера с раскладкой', () =
     const screen = makeScreen(env);
     const frame = createBitmap(4, 3);
     screen.draw(frame);
-    env.slot.clientWidth = 80;
+    env.slot.width = 80;
     env.slotObservers[0].callback();
     assert.equal(env.renderers[0].draws.at(-1), frame);
     assert.equal(env.renderers[0].draws.length, 2);
+  });
+
+  test('дробный размер области не округляется вверх', () => {
+    // Кадр 4×3, padding 10: 20 + 3·25 − 0.25 = 94.75 по высоте.
+    // По clientHeight (95) влез бы масштаб 25, по честной высоте — только 24.
+    const env = fakeEnv({ slotWidth: 400, slotHeight: 94.75, padding: 10 });
+    const screen = makeScreen(env);
+    assert.equal(env.slot.clientHeight, 95, 'предусловие: clientHeight округлён вверх');
+    assert.equal(screen.scale, 24);
+  });
+
+  test('после destroy отложенный draw ничего не пересчитывает и не рисует', () => {
+    const env = fakeEnv({ dpr: 1 });
+    const screen = makeScreen(env);
+    const widthBefore = env.canvas.width;
+    screen.destroy();
+
+    screen.draw(createBitmap(4, 3)); // тот же dpr
+    assert.equal(env.renderers[0].draws.length, 0, 'ничего не нарисовано');
+
+    env.win.devicePixelRatio = 2; // новый dpr — раньше это запускало fit()
+    screen.draw(createBitmap(4, 3));
+    assert.equal(env.canvas.width, widthBefore, 'раскладка не пересчитана');
+    assert.equal(env.renderers[0].draws.length, 0, 'ничего не нарисовано');
+    assert.doesNotThrow(() => screen.destroy(), 'повторный destroy безопасен');
+  });
+
+  test('после destroy запоздавший колбэк ResizeObserver ничего не делает', () => {
+    // Уведомление могло встать в очередь до disconnect().
+    const env = fakeEnv({ dpr: 1 });
+    const screen = makeScreen(env);
+    const widthBefore = env.canvas.width;
+    screen.destroy();
+    env.win.devicePixelRatio = 2;
+    env.slotObservers[0].callback();
+    assert.equal(env.canvas.width, widthBefore);
   });
 
   test('destroy снимает все подписки', () => {
