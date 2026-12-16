@@ -1,80 +1,165 @@
-// Точка входа. До шага 4 здесь — ВРЕМЕННЫЙ демо-режим: змейка сама ползёт
-// к еде, пока игрок ничего не нажал; с первого нажатия (клавиша, свайп,
-// крестовина) управляет игрок. После Game Over — снова автопилот.
-// Настоящий игровой цикл с фиксированным шагом и экранами — на шаге 4.
-
-import { createGame, queueDirection, step, getTickMs, DIRECTIONS, STATUS } from './game/snake.js';
+import { createGame, queueDirection, step, getTickMs, STATUS } from './game/snake.js';
+import { createTickClock } from './game/timing.js';
 import { composeFrame, getLayout } from './render/frame.js';
 import { createScreen } from './render/screen.js';
 import { bindKeyboard } from './input/keyboard.js';
 import { bindSwipe } from './input/swipe.js';
 import { bindDpad } from './input/dpad.js';
 
-const GAME_OPTIONS = { width: 20, height: 12, speedLevel: 5 };
-const RESTART_DELAY_MS = 1200;
+const BOARD = { width: 20, height: 12 };
+const VIEW = { MENU: 'menu', PLAYING: 'playing', PAUSED: 'paused', RESULT: 'result' };
 
+const device = document.querySelector('.device');
 const canvas = document.getElementById('lcd');
+const speedSelect = document.getElementById('speed-level');
+const dpad = document.getElementById('dpad');
+const dpadButtons = dpad.querySelectorAll('button');
+const startButton = document.getElementById('start-game');
+const pauseButton = document.getElementById('pause-game');
+const resumeButton = document.getElementById('resume-game');
+const restartButton = document.getElementById('restart-game');
+const resultTitle = document.getElementById('result-title');
+const resultScore = document.getElementById('result-score');
+const panels = {
+  [VIEW.MENU]: document.getElementById('menu-panel'),
+  [VIEW.PAUSED]: document.getElementById('pause-panel'),
+  [VIEW.RESULT]: document.getElementById('result-panel'),
+};
+
 const lcdScreen = createScreen({
   canvas,
   slot: document.getElementById('screen-slot'),
   bezel: canvas.parentElement,
-  frameSize: getLayout(GAME_OPTIONS.width, GAME_OPTIONS.height),
+  frameSize: getLayout(BOARD.width, BOARD.height),
 });
 
-function randomSeed() {
-  return crypto.getRandomValues(new Uint32Array(1))[0];
+function newGame() {
+  const [seed] = crypto.getRandomValues(new Uint32Array(1));
+  return createGame({ ...BOARD, seed, speedLevel: Number(speedSelect.value) });
 }
 
-let state = createGame({ seed: randomSeed(), ...GAME_OPTIONS });
-/** Игрок взял управление — автопилот молчит до следующей игры. */
-let manual = false;
-
-/** @returns {boolean} совпадает ли команда с последним запланированным направлением */
-function onDirection(direction) {
-  manual = true;
-  state = queueDirection(state, direction);
-  const plannedDirection = state.directionQueue.at(-1) ?? state.direction;
-  return state.status === STATUS.PLAYING && direction === plannedDirection;
-}
-
-bindKeyboard(window, onDirection);
-bindSwipe(document.querySelector('.device'), onDirection);
-bindDpad(document.getElementById('dpad'), onDirection);
+let state = newGame();
+let view = VIEW.MENU;
+let ticksAt;
+let frameId = null;
+let unbindKeyboard;
+let unbindSwipe;
 
 function render() {
   lcdScreen.draw(composeFrame(state));
 }
 
-// Демо-автопилот: из безопасных ходов выбирает ближайший к еде.
-function autopilot(current) {
-  const { food, width, height } = current;
-  const options = Object.keys(DIRECTIONS)
-    .map((direction) => ({ direction, next: step(queueDirection(current, direction)) }))
-    .filter(({ next }) => next.status !== STATUS.OVER);
-  if (options.length === 0 || !food) return current;
-
-  const distance = ({ next }) => {
-    const head = next.snake[0];
-    const dx = Math.abs(head.x - food.x);
-    const dy = Math.abs(head.y - food.y);
-    return Math.min(dx, width - dx) + Math.min(dy, height - dy);
-  };
-  options.sort((a, b) => distance(a) - distance(b));
-  return queueDirection(current, options[0].direction);
+function showView(next, focus) {
+  view = next;
+  for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== view;
+  for (const button of dpadButtons) button.disabled = view !== VIEW.PLAYING;
+  focus?.focus({ preventScroll: true });
 }
 
-function demoTick() {
-  if (state.status !== STATUS.PLAYING) return;
-  state = step(manual ? state : autopilot(state));
-  render();
-  if (state.status !== STATUS.PLAYING) {
-    setTimeout(() => {
-      state = createGame({ seed: randomSeed(), ...GAME_OPTIONS });
-      manual = false;
-      render();
-    }, RESTART_DELAY_MS);
+/** @returns {boolean} совпадает ли команда с последним запланированным направлением */
+function onDirection(direction) {
+  if (view !== VIEW.PLAYING) return false;
+  state = queueDirection(state, direction);
+  const plannedDirection = state.directionQueue.at(-1) ?? state.direction;
+  return direction === plannedDirection;
+}
+
+function stopLoop() {
+  if (frameId !== null) cancelAnimationFrame(frameId);
+  frameId = null;
+  unbindKeyboard?.();
+  unbindSwipe?.();
+  unbindKeyboard = undefined;
+  unbindSwipe = undefined;
+}
+
+function pauseGame() {
+  if (view !== VIEW.PLAYING) return;
+  stopLoop();
+  showView(VIEW.PAUSED, resumeButton);
+}
+
+function showResult() {
+  stopLoop();
+  resultTitle.textContent = state.status === STATUS.WON ? 'Победа' : 'Конец игры';
+  resultScore.textContent = `Счёт: ${state.score}`;
+  showView(VIEW.RESULT, restartButton);
+}
+
+function frame(time) {
+  frameId = null;
+  if (document.hidden) {
+    pauseGame();
+    return;
   }
+
+  const ticks = ticksAt(time);
+  for (let i = 0; i < ticks && state.status === STATUS.PLAYING; i += 1) {
+    state = step(state);
+  }
+  if (ticks > 0) render();
+  if (state.status !== STATUS.PLAYING) {
+    showResult();
+    return;
+  }
+  frameId = requestAnimationFrame(frame);
 }
+
+function resumeGame() {
+  if (view === VIEW.PLAYING || document.hidden) return;
+  showView(VIEW.PLAYING, canvas);
+  ticksAt = createTickClock(getTickMs(state.speedLevel));
+  unbindKeyboard = bindKeyboard(window, onDirection);
+  unbindSwipe = bindSwipe(device, onDirection);
+  frameId = requestAnimationFrame(frame);
+}
+
+function startGame() {
+  state = newGame();
+  render();
+  resumeGame();
+}
+
+function showMenu() {
+  state = newGame();
+  render();
+  showView(VIEW.MENU, startButton);
+}
+
+bindDpad(dpad, onDirection);
+startButton.addEventListener('click', startGame);
+restartButton.addEventListener('click', startGame);
+pauseButton.addEventListener('click', pauseGame);
+resumeButton.addEventListener('click', resumeGame);
+for (const button of device.querySelectorAll('[data-action="menu"]')) {
+  button.addEventListener('click', showMenu);
+}
+
+speedSelect.addEventListener('change', () => {
+  state = newGame();
+  render();
+});
+window.addEventListener('keydown', (event) => {
+  // После смены экрана фокус переходит на кнопку следующего действия.
+  // Удержание Enter должно активировать только ту кнопку, с которой началось.
+  if (event.repeat && event.key === 'Enter' && event.target instanceof HTMLButtonElement) {
+    event.preventDefault();
+    return;
+  }
+  if (event.code !== 'Escape' && event.code !== 'KeyP') return;
+  if (event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
+  if (view === VIEW.PLAYING) {
+    event.preventDefault();
+    pauseGame();
+  } else if (view === VIEW.PAUSED) {
+    event.preventDefault();
+    resumeGame();
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pauseGame();
+});
+window.addEventListener('pagehide', pauseGame);
 
 render();
-setInterval(demoTick, getTickMs(GAME_OPTIONS.speedLevel));
+showView(VIEW.MENU);

@@ -11,13 +11,53 @@
   <main class="device">
     <div class="screen-slot" id="screen-slot">
       <div class="bezel">
-        <canvas id="lcd" aria-label="Игровой экран"></canvas>
+        <canvas id="lcd" aria-label="Игровой экран" tabindex="-1"></canvas>
       </div>
+      <section class="screen-panel" id="menu-panel" aria-labelledby="menu-title">
+        <div class="panel-card">
+          <h1 id="menu-title">Retro Snake</h1>
+          <div class="panel-actions">
+            <label for="speed-level">Скорость</label>
+            <select id="speed-level">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5" selected>5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8">8</option>
+              <option value="9">9</option>
+            </select>
+            <button type="button" class="primary-action" id="start-game">Играть</button>
+          </div>
+        </div>
+      </section>
+      <section class="screen-panel" id="pause-panel" aria-labelledby="pause-title" hidden>
+        <div class="panel-card">
+          <h2 id="pause-title">Пауза</h2>
+          <div class="panel-actions">
+            <button type="button" class="primary-action" id="resume-game">Продолжить</button>
+            <button type="button" data-action="menu">В меню</button>
+          </div>
+        </div>
+      </section>
+      <section class="screen-panel" id="result-panel" aria-labelledby="result-title" hidden>
+        <div class="panel-card">
+          <h2 id="result-title">Конец игры</h2>
+          <p id="result-score"></p>
+          <div class="panel-actions">
+            <button type="button" class="primary-action" id="restart-game">Ещё раз</button>
+            <button type="button" data-action="menu">В меню</button>
+          </div>
+        </div>
+      </section>
     </div>
     <div class="controls">
       <div class="dpad" id="dpad">
         <button type="button" class="dpad-button dpad-up" data-direction="up" aria-label="Вверх"></button>
         <button type="button" class="dpad-button dpad-left" data-direction="left" aria-label="Влево"></button>
+        <button type="button" class="dpad-button dpad-pause" id="pause-game" aria-label="Пауза" disabled></button>
         <button type="button" class="dpad-button dpad-right" data-direction="right" aria-label="Вправо"></button>
         <button type="button" class="dpad-button dpad-down" data-direction="down" aria-label="Вниз"></button>
       </div>
