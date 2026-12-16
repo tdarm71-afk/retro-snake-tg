@@ -66,6 +66,14 @@ describe('createGame', () => {
     assert.equal(createGame({ seed: 1, wrap: false }).wrap, false);
   });
 
+  test('wrap со стороной поля 2 запрещён: ход через край неотличим от обычного', () => {
+    assert.throws(() => createGame({ seed: 1, width: 2, height: 5, initialLength: 1 }), /side equals 2/);
+    assert.throws(() => createGame({ seed: 1, width: 5, height: 2 }), /side equals 2/);
+    assert.doesNotThrow(() => createGame({ seed: 1, width: 5, height: 2, wrap: false }));
+    assert.doesNotThrow(() => createGame({ seed: 1, width: 3, height: 1, initialLength: 2 }));
+    assert.doesNotThrow(() => createGame({ seed: 1, width: 1, height: 3, initialLength: 1 }));
+  });
+
   test('стартовая позиция без безопасного хода отклоняется', () => {
     // Голова у правой стены, сверху и снизу стены, влево — разворот.
     assert.throws(
@@ -283,11 +291,11 @@ describe('столкновения с собой', () => {
   });
 
   test('через край с wrap можно войти в клетку уходящего хвоста', () => {
-    // Поле 3×2: змейка во всю ширину нижней строки, голова у правого края,
+    // Поле 3×3: змейка во всю ширину средней строки, голова у правого края,
     // хвост в (0, 1) — ровно там, куда голова попадёт через край.
     const state = gameWith(
       { snake: cells([2, 1], [1, 1], [0, 1]), food: { x: 0, y: 0 } },
-      { width: 3, height: 2, initialLength: 3 },
+      { width: 3, height: 3, initialLength: 3 },
     );
     const next = step(state);
     assert.equal(next.status, STATUS.PLAYING);
@@ -297,7 +305,7 @@ describe('столкновения с собой', () => {
   test('через край с wrap в клетку растущего хвоста — столкновение', () => {
     const state = gameWith(
       { snake: cells([2, 1], [1, 1], [0, 1]), growth: 1, food: { x: 0, y: 0 } },
-      { width: 3, height: 2, initialLength: 3 },
+      { width: 3, height: 3, initialLength: 3 },
     );
     assert.equal(step(state).status, STATUS.OVER);
   });
@@ -309,10 +317,13 @@ describe('столкновения с собой', () => {
 });
 
 describe('инварианты на случайных партиях', () => {
+  // Поля со стороной 2 с wrap запрещены (см. createGame), поэтому 3×2
+  // гоняется только без wrap, а для wrap есть отдельное 3×3.
   const BOARDS = [
-    { width: 3, height: 2, initialLength: 2 },
-    { width: 4, height: 3, initialLength: 3 },
-    { width: 5, height: 5, initialLength: 3 },
+    { width: 3, height: 2, initialLength: 2, wraps: [false] },
+    { width: 3, height: 3, initialLength: 2, wraps: [true, false] },
+    { width: 4, height: 3, initialLength: 3, wraps: [true, false] },
+    { width: 5, height: 5, initialLength: 3, wraps: [true, false] },
   ];
   const DIRECTION_NAMES = Object.keys(DIRECTIONS);
 
@@ -370,8 +381,8 @@ describe('инварианты на случайных партиях', () => {
     return { direction: pool[value], rngState: next };
   }
 
-  for (const board of BOARDS) {
-    for (const wrap of [true, false]) {
+  for (const { wraps, ...board } of BOARDS) {
+    for (const wrap of wraps) {
       test(`${board.width}×${board.height}, wrap=${wrap}`, () => {
         let wins = 0;
         for (let seed = 0; seed < 300; seed += 1) {

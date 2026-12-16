@@ -70,9 +70,20 @@ export function getFoodPoints(speedLevel) {
  * @param {number} [options.speedLevel=1] уровень скорости 1..9
  * @param {number} [options.initialLength=3] начальная длина змейки
  * @param {boolean} [options.wrap=true] true — выход за край появляется
- *   с другой стороны, false — край поля смертелен
- * @throws {TypeError|RangeError} при некорректных параметрах, в том числе
- *   если из стартовой позиции нет ни одного безопасного хода
+ *   с другой стороны, false — край поля смертелен. **По умолчанию true**,
+ *   поэтому ограничение ниже действует и при вызове без этого параметра.
+ *
+ * Ограничения на размер поля:
+ *  - площадь не больше MAX_BOARD_CELLS;
+ *  - initialLength ≤ width и хотя бы одна свободная клетка для еды;
+ *  - **при wrap: true ни одна сторона поля не может быть равна 2.**
+ *    На такой оси шаг через край приводит в ту же клетку, что и шаг
+ *    в обратную сторону, — по состоянию нельзя понять, как змейка прошла
+ *    (и, например, нарисовать сегменты). Поля шириной/высотой 2 нужно
+ *    создавать с wrap: false. Стороны 1 и ≥ 3 допустимы.
+ *  - из стартовой позиции должен быть хотя бы один безопасный ход.
+ *
+ * @throws {TypeError|RangeError} при нарушении любого из ограничений
  */
 export function createGame({
   seed,
@@ -88,6 +99,15 @@ export function createGame({
   assertSpeedLevel(speedLevel);
   if (typeof wrap !== 'boolean') {
     throw new TypeError(`wrap must be a boolean, got ${typeof wrap}`);
+  }
+  // На оси длиной 2 переход через край приводит в ту же клетку, что и шаг
+  // в обратную сторону, — ход через край неотличим от обычного (в том числе
+  // для отрисовки перемычек между сегментами). Такие поля с wrap запрещены.
+  if (wrap && (width === 2 || height === 2)) {
+    throw new RangeError(
+      `wrap is not supported when a side equals 2 (got ${width}×${height}): ` +
+      'crossing the edge is indistinguishable from a regular move',
+    );
   }
   if (width * height > MAX_BOARD_CELLS) {
     throw new RangeError(
