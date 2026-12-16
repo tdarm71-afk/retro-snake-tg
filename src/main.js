@@ -5,6 +5,8 @@ import { createScreen } from './render/screen.js';
 import { bindKeyboard } from './input/keyboard.js';
 import { bindSwipe } from './input/swipe.js';
 import { bindDpad } from './input/dpad.js';
+import { createRecordStore } from './platform/records.js';
+import { createTelegramPlatform } from './platform/telegram.js';
 
 const BOARD = { width: 20, height: 12 };
 const VIEW = { MENU: 'menu', PLAYING: 'playing', PAUSED: 'paused', RESULT: 'result' };
@@ -45,6 +47,27 @@ let frameId = null;
 let unbindKeyboard;
 let unbindSwipe;
 
+let storage;
+try { storage = window.localStorage; }
+catch { /* В приватном режиме игра может работать без хранилища. */ }
+
+const bestScoreLabels = device.querySelectorAll('[data-best-score]');
+const records = createRecordStore({
+  storage,
+  onChange(best) {
+    for (const label of bestScoreLabels) label.textContent = `Рекорд: ${best}`;
+  },
+});
+
+const telegram = createTelegramPlatform({
+  onBack() {
+    if (view === VIEW.PLAYING) pauseGame();
+    else if (view !== VIEW.MENU) showMenu();
+  },
+  onInactive: pauseGame,
+  onStorage: records.useTelegram,
+});
+
 function render() {
   lcdScreen.draw(composeFrame(state));
 }
@@ -53,6 +76,7 @@ function showView(next, focus) {
   view = next;
   for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== view;
   for (const button of dpadButtons) button.disabled = view !== VIEW.PLAYING;
+  telegram.setScreen({ playing: view === VIEW.PLAYING, canGoBack: view !== VIEW.MENU });
   focus?.focus({ preventScroll: true });
 }
 
@@ -81,6 +105,7 @@ function pauseGame() {
 
 function showResult() {
   stopLoop();
+  telegram.feedback(state.status === STATUS.WON ? 'success' : 'error');
   resultTitle.textContent = state.status === STATUS.WON ? 'Победа' : 'Конец игры';
   resultScore.textContent = `Счёт: ${state.score}`;
   showView(VIEW.RESULT, restartButton);
@@ -94,8 +119,13 @@ function frame(time) {
   }
 
   const ticks = ticksAt(time);
+  const scoreBefore = state.score;
   for (let i = 0; i < ticks && state.status === STATUS.PLAYING; i += 1) {
     state = step(state);
+  }
+  if (state.score > scoreBefore) {
+    records.record(state.score);
+    telegram.feedback('food');
   }
   if (ticks > 0) render();
   if (state.status !== STATUS.PLAYING) {

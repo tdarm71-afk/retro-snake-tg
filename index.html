@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>Retro Snake</title>
   <link rel="stylesheet" href="styles.css">
+  <script id="telegram-sdk" src="https://telegram.org/js/telegram-web-app.js" async></script>
 </head>
 <body>
   <main class="device">
@@ -16,6 +17,7 @@
       <section class="screen-panel" id="menu-panel" aria-labelledby="menu-title">
         <div class="panel-card">
           <h1 id="menu-title">Retro Snake</h1>
+          <p data-best-score>Рекорд: 0</p>
           <div class="panel-actions">
             <label for="speed-level">Скорость</label>
             <select id="speed-level">
@@ -46,6 +48,7 @@
         <div class="panel-card">
           <h2 id="result-title">Конец игры</h2>
           <p id="result-score"></p>
+          <p data-best-score>Рекорд: 0</p>
           <div class="panel-actions">
             <button type="button" class="primary-action" id="restart-game">Ещё раз</button>
             <button type="button" data-action="menu">В меню</button>
